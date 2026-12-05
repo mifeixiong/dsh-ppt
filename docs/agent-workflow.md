@@ -8,7 +8,7 @@
 
 ---
 
-## 0. 先看硬边界：PPT 模式的工具面是固定的 21 项
+## 0. 先看硬边界：PPT 模式的工具面是固定的 23 项
 
 | 工具 | 用途 |
 | :--- | :--- |
@@ -28,6 +28,8 @@
 | `image_search` | 免费匿名的 Openverse 检索，自动回退 Wikimedia Commons；不需要 API key |
 | `ppt_fonts` | 只读查询**插件批准注册表内当前可用**的字体（不是本机全量字体清单） |
 | `ppt_themes` | 只读查询内置主题库：目录、单套完整配方、以及按页型展开的逐页视觉方案（构图、疏密、底色角色、标题处理、帧策略与具体色值） |
+| `ppt_visual` | 生成式素材：20 个生成器（同心圆、刻度环、半调、点阵、网格、等高线、经纬球、频谱、模拟编码、射线、嵌套多边形、符号场、环形排列、星环、HUD 弧、噪声多边形网格、等轴测棱柱地形、条码）与 4 套整页封面模板；可出 SVG 或 PNG |
+| `ppt_guides` | 版式参考系：出血/安全区/12 栏/8px 基线/光学分区/字号阶梯；可出 CSS、叠加图与对齐审计（只报告不阻断） |
 | `ppt_outline` | 校验大纲与 Art Direction，原子生成 `outline.json` 与 `design-plan.json`；给了 `theme_id` 时同时校验主题一致性 |
 | `html_create` | 校验受限静态 HTML，原子写 `deck.html`，并逐页渲染 PNG 预览 |
 | `ppt_create` | 把 HTML 设计稿转成可编辑 PPTX；也负责 `finalize_visual_review=true` |
@@ -35,7 +37,7 @@
 
 两条必须记住的限制：
 
-1. **PPT 模式本身不含「派生 teammate」或跨 agent 通信的工具。** 上表 21 项里没有派生、消息投递、共享任务板这一类工具。分工是**会话层编排**——由具备 Agent Teams 的会话派生子 agent，或人工并行开多个会话。插件不负责调度，只负责给出这 21 项工具和一套强校验的工件契约。角色之间的隔离靠任务书里的写入范围约定，不靠工具面隔离。
+1. **PPT 模式本身不含「派生 teammate」或跨 agent 通信的工具。** 上表 23 项里没有派生、消息投递、共享任务板这一类工具。分工是**会话层编排**——由具备 Agent Teams 的会话派生子 agent，或人工并行开多个会话。插件不负责调度，只负责给出这 23 项工具和一套强校验的工件契约。角色之间的隔离靠任务书里的写入范围约定，不靠工具面隔离。
 2. 无论角色怎么划，**能用的工具都不会超出上表**。表外工具调用不会成功。
 
 ---
@@ -263,7 +265,7 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 4. 框架 agent 交 `frame/outline-payload.json` + `frame/art-direction.json`；主 agent 检查 8 个逐页字段是否齐全、页数与 `background_sequence` 是否对齐。
 5. `ppt_fonts` 复核字体可用性 → `ppt_outline` 落盘，记下返回的 `artifact_dir`、`outline_path`、`design_plan_path`、`design_status`、`fonts`；`blocking_warnings` 非空就地返工。
 6. 冻结素材到 `<root>/assets/images/`，写 `assets/source-manifest.json`（图源不可用就跳去零外链矢量方案）。
-7. 写 HTML（逐页声明与 Art Direction 一致的构图、密度、背景；关键元素带上角色标记）→ `html_create`，带上 `design_plan_path`。
+7. 有需要时通过 `ppt_visual(action="reference")` 读取 `dsh-ppt-design-reference` 取构图灵感，或通过 `ppt_guides(action="plan")` 取参考系。用 `ppt_visual` 生成纹理或封面：一份用 `action="pattern"` / `"cover"`，多份用 `action="batch"` 将相同参数放进 `items`。纹理可通过 `output_path` 写到工件目录的 `assets/`；传 `deck_path` 可获取相对 deck 的图片引用。写 HTML（逐页声明与 Art Direction 一致的构图、密度、背景；关键元素带上角色标记）→ `html_create`，带上 `design_plan_path`。
 8. `ppt_create` 出 `deck.pptx`。
 9. `ppt_image(backend=auto, refresh_quality=true)`。
 10. `read_image` 看完全部联系表 + 封面/目录/数据页/复杂对比页/结束页 + 全部高风险页。

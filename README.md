@@ -83,7 +83,7 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 | 项目 | 要求 | 说明 |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.2.0-rc.2` 或更高 | 插件声明 19 项 `@deepseek-ai/*` 对等依赖（其中 18 项为 `^0.2.0-rc.2`，`@deepseek-ai/cordis` 为 `^4.0.1`）。版本不匹配时插件被拒绝加载，PPT 模式与 21 项工具都不会挂载 |
+| DeepSeek Harness | `0.2.0-rc.2` 或更高 | 插件声明 19 项 `@deepseek-ai/*` 对等依赖（其中 18 项为 `^0.2.0-rc.2`，`@deepseek-ai/cordis` 为 `^4.0.1`）。版本不匹配时插件被拒绝加载，PPT 模式与 22 项工具都不会挂载 |
 | Node.js | `>= 20.19.0` | `package.json` 的 `engines.node` 声明 |
 | 操作系统 | Windows / macOS / Linux | `package.json` 的 `os` 只声明 `win32`、`darwin`、`linux`；其它平台在插件加载期抛 `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium 系浏览器 | 本机已安装 Chrome、Chromium 或 Edge | HTML 校验渲染、`browser_visit` 与 HTML 预览截图都靠它。不需要 `playwright install`：插件只探测本机可执行文件，再用 `chromium.launch({ executablePath })` 显式启动 |
@@ -277,7 +277,89 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 - 画布 1280×720，页边距水平 72px / 垂直 64px，内容区 1136×592，12 栏、列间距 24px，圆角只用 4 / 8 / 12px
 - 字号层级：封面主标题 72px、页标题 44px、小节标题 32px、导语 26px、正文 24px、辅助 16px、指标数字 88px、代码 17px
 - 装饰是封闭集合：1px / 2px 边框、圆角、色阶差、opacity、z-index、字号对比、栅格对齐、纯色或 `linear-gradient` 背景
-- 投影（`box-shadow`）、`transform`、`filter`、`clip-path`、`content` 一律禁止——立体感只能靠边框与色阶，这样 HTML 预览与 PPTX 产物才不会出现保真断层
+- `transform`、`filter`、`clip-path`、`content` 仍属不支持的 CSS；`box-shadow` 可用于需要栅格保真、可以牺牲可编辑性的叶子。
+
+## 生成式素材与封面
+
+`ppt_visual` 把 rahoo.online（封面生成器 / 素材生成）里那套生成式美术搬进了插件：20 个 SVG 生成器 + 4 套整页封面模板。它们是**矢量叶子**，不是贴图——贴进 `deck.html` 后，PPTX 里拿到的是一个具名图形而不是一张位图；需要位图时同一调用可以 `format="png"` 直接渲染。
+
+| 生成器 | 用途 |
+| :--- | :--- |
+| `concentric` / `ticks` | 同心圆与刻度环：版心装饰、仪表感、聚焦 |
+| `wave` / `lines` | 波浪与重复线：纹理底色、分区背景 |
+| `halftone` / `dots` / `grid` | 半调、点阵、网格：留白填充、印刷质感 |
+| `contour` | 等高线：地形感、研究报告底图 |
+| `sphere` | 经纬球线框：技术页、全球化叙事 |
+| `spectrum` / `code` | 频谱条、模拟编码：数据感、终端感 |
+| `rays` / `nestedPolygons` / `ringArray` / `y2kRing` | 射线、嵌套多边形、环形排列、星环：视觉锚与聚焦 |
+| `normalShape` / `hudLines` | 符号场、HUD 弧：导视与仪表框 |
+| `polygonGrid` | 噪声驱动的多边形网格：晶格纹理，不再需要手绘格子 |
+| `polygonMap` / `barcode` | 等轴测棱柱地形、条码与尺规：地图牌与数据条 |
+
+```text
+ppt_visual(action="list")                                   # 列全部生成器参数与封面模板
+ppt_visual(action="pattern", id="halftone",
+           color="#F4F4F2", output_path="deck/assets/halftone.svg",
+           params={"spacing": 16, "shape": "hexagon"})       # 生成并落盘一个 SVG
+ppt_visual(action="pattern", id="polygonMap", format="png",
+           output_path="deck/assets/terrain.png")       # 需要位图时走插件浏览器渲染
+ppt_visual(action="cover", id="ghost-type",
+           cover={"title": "把复杂讲清楚", "kicker": "DESIGN SYSTEM / 2026",
+                  "subtitle": "一句话说明这场演讲要解决什么",
+                  "meta": ["1280 x 720", "16:9", "DECK 01"]}) # 生成整页封面 markup
+```
+
+批量生成不同尺寸、种子或配色时，直接传同一组单项参数：
+
+```json
+{
+  "action": "batch",
+  "items": [
+    { "action": "pattern", "id": "polygonMap", "color": "#517665", "seed": 7,
+      "output_path": "deck/assets/terrain.svg", "deck_path": "deck/deck.html" },
+    { "action": "pattern", "id": "halftone", "width": 640, "height": 360,
+      "format": "png", "output_path": "deck/assets/dots.png" },
+    { "action": "cover", "id": "ghost-type", "cover": { "title": "把复杂讲清楚" },
+      "output_path": "deck/cover.html" }
+  ]
+}
+```
+
+一批 1–32 项，按输入顺序返回 `results`。单项渲染或写入失败会带上 `index` 和错误码，其余照常执行。已落盘的项目默认只回传路径等简要数据；需要同时拿完整 markup 时传 `include_markup: true`，未落盘的项目始终返回 markup。`deck_path` 可选，用于生成相对该 deck 的图片引用，素材需放在 deck 所在目录或其子目录。同一生成器在一份 deck 里用多次时，传不同的 `element_id` 即可。PNG 保留透明背景，默认也不会覆盖已有文件。
+
+### 可选设计参考
+
+在 PPT 模式用 `ppt_visual(action="reference")`，或通过 DSH 加载 `dsh-ppt-design-reference`，可查阅编辑式构图、瑞士网格、图表表达和章节节奏的示例，借鉴了歸藏 PPT 的设计思路。它是灵感参考，按需取用，不指定固定模板，也不参与生成校验。
+
+## 辅助线设计系统与几何策略
+
+版式判断从“插件说不许”改成“插件给参考系，你来说明为什么偏离”。
+
+- `ppt_guides(action="plan")` 返回出血 24px、安全区 1136×592、12 栏 × 24px 槽、8px 基线、光学分区、字号阶梯与 z 分层；
+- `ppt_guides(action="css")` 把这些数字变成可选 CSS 工具类（如 `.g-safe`、`.g-col-6`）；
+- `ppt_guides(action="overlay")` 在 deck 的指定 `page` 上叠参考线并返回 PNG；默认第一页；
+- `ppt_guides(action="audit")` 默认逐页测量，结果在 `audit.pages`；指定 `page` 只测该页。`preview_page` 标明叠图页，观察项**不阻断生成**。
+
+配套的几何策略：
+
+| 情况 | 默认（`geometry_policy="warn"`） | `strict` |
+| :--- | :--- | :--- |
+| 叶子越出画布（出血/满幅） | 告警，照常生成 | 错误 |
+| 文本溢出自身盒子 | 告警 | 错误（`data-ppt-overflow="clip"` 始终算错误） |
+| 白名单外 CSS 属性 | 告警，按计算值尽力转换 | 错误 |
+| 视觉锚/帧策略与计划不符 | 告警 | 错误 |
+| 重复 id、远程资源、未授权字体、deck 内 script | 错误 | 错误 |
+
+需要保留复杂效果时，可给相应叶子加 `data-ppt-raster`，将它作为 PNG 写入 PPTX；该叶子会失去可编辑性。两个工具默认 `rasterize_shadows=true`，为支持的叶子保留阴影；媒体仍原生嵌入。
+
+四条使用纪律：
+
+- **确定**：所有随机生成器都有 `seed`，同参数重渲染字节相同，重跑一版 deck 不会换掉背景；
+- **可编辑**：封面文字是 `data-ppt-kind="text"` 叶子，图形是单个 `data-ppt-kind="svg"` 叶子，满足 `html_create` 的叶子契约；
+- **守白名单**：只输出白名单 CSS 与无外链的 SVG，模型不许为了好看破坏 `transform` / `filter` 等不支持属性的限制；
+- **可改**：封面只是起点，字体、配色、Art Direction 属性由当前 Agent 按主题与内容替换。
+
+生成器与封面模板的来龙去脉、逐行对照关系、以及哪些能力刻意没搬，见 [docs/rahoo-reverse-engineering.md](docs/rahoo-reverse-engineering.md)。
 
 ## 放映动效与字体
 
@@ -345,7 +427,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ## 多 Agent 协作流程
 
-一份 PPT 也可以由多个 agent 分工完成：一个搜图、一个找材料、一个出框架（大纲 + Art Direction）、主 agent 整合并交付。插件只提供固定的 21 项工具与一套强校验的工件契约，分工由会话层编排。
+一份 PPT 也可以由多个 agent 分工完成：一个搜图、一个找材料、一个出框架（大纲 + Art Direction）、主 agent 整合并交付。插件只提供固定的 22 项工具与一套强校验的工件契约，分工由会话层编排。
 
 - 🔍 **搜图 agent**：只往候选池写图片候选，不碰工件目录。搜索与落盘是两件事，冻结素材是主 agent 的活。
 - 📚 **材料 agent**：只写带来源的研究笔记与结构化数据点。

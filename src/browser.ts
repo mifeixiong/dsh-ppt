@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
 import { chromium } from 'playwright-core'
+import { atomicWriteFile, type AtomicWriteOptions } from './atomic.ts'
 import { discoverBrowserExecutable } from './browser-discovery.ts'
 import { validatePublicHttpUrl } from './browser-security.ts'
 import { DEFAULT_LIMITS } from './limits.ts'
@@ -208,6 +209,7 @@ export class BrowserRuntime {
     pageCount: number,
     allowedFonts: readonly string[],
     signal?: AbortSignal,
+    geometryPolicy: 'warn' | 'strict' | 'off' = 'warn',
   ): Promise<HtmlPreviewResult> {
     await this.visit(owner, workspace, htmlPath, signal)
     const state = this.requireExisting(owner)
@@ -215,7 +217,7 @@ export class BrowserRuntime {
     await mkdir(preview, { recursive: true })
     await state.page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}' })
     await state.page.evaluate(async () => { await document.fonts.ready })
-    const inspection = await state.page.evaluate(({ count, fonts }) => {
+    const inspection = await state.page.evaluate(({ count, fonts, geometryPolicy }) => {
       const slides = [...document.querySelectorAll<HTMLElement>('.ppt-slide[data-page]')]
       const errors: string[] = []
       const warnings: string[] = []
@@ -235,7 +237,9 @@ export class BrowserRuntime {
             right: box.right - slideBox.left, bottom: box.bottom - slideBox.top,
           })
           if (box.left < slideBox.left - 1 || box.top < slideBox.top - 1 || box.right > slideBox.right + 1 || box.bottom > slideBox.bottom + 1) {
-            errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} exceeds slide bounds`)
+            const message = `page ${slideIndex + 1}: ${leaf.dataset.pptId} extends past the slide edge (bleed)`
+            if (geometryPolicy === 'strict') errors.push(message)
+            else if (geometryPolicy === 'warn' && leaf.dataset.pptBleed !== 'allow') warnings.push(message)
           }
           const style = getComputedStyle(leaf)
           const family = style.fontFamily.split(',')[0]!.trim().replace(/^['"]|['"]$/g, '')
@@ -244,7 +248,9 @@ export class BrowserRuntime {
             if (!fonts.includes(family)) errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} uses unauthorized font ${family}`)
           }
           if (leaf.dataset.pptKind === 'text' && (leaf.scrollWidth > leaf.clientWidth + 1 || leaf.scrollHeight > leaf.clientHeight + 1)) {
-            errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} has text overflow`)
+            const message = `page ${slideIndex + 1}: ${leaf.dataset.pptId} overflows its own box`
+            if (leaf.dataset.pptOverflow === 'clip' || geometryPolicy === 'strict') errors.push(message)
+            else if (geometryPolicy === 'warn') warnings.push(message)
           }
           if (box.width < 1 || box.height < 1) warnings.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} has near-zero bounds`)
         }
@@ -265,7 +271,7 @@ export class BrowserRuntime {
         })
       })
       return { errors, warnings, fonts: [...usedFonts].sort(), designPages }
-    }, { count: pageCount, fonts: [...allowedFonts] })
+    }, { count: pageCount, fonts: [...allowedFonts], geometryPolicy })
     if (inspection.errors.length > 0) {
       throw new PptError('HTML_CREATE_VALIDATION_FAILED', 'HTML browser validation failed', { details: { issues: inspection.errors } })
     }
@@ -286,10 +292,10 @@ export class BrowserRuntime {
     return { previews, fonts: inspection.fonts, warnings: inspection.warnings, designPages }
   }
 
-  async extractDeckIr(owner: SessionOwner, workspace: string, htmlPath: string, pageCount: number, signal?: AbortSignal): Promise<DeckIR> {
+  async extractDeckIr(owner: SessionOwner, workspace: string, htmlPath: string, pageCount: number, signal?: AbortSignal, rasterizeShadows = false): Promise<DeckIR> {
     await this.visit(owner, workspace, htmlPath, signal)
     const state = this.requireExisting(owner)
-    const slides = await state.page.evaluate((expected) => {
+    const slides = await state.page.evaluate(({ expected, rasterizeShadows }) => {
       const px = (value: string, fallback = 0) => {
         const parsed = Number.parseFloat(value)
         return Number.isFinite(parsed) ? parsed : fallback
@@ -343,6 +349,12 @@ export class BrowserRuntime {
           } else if (kind === 'svg') {
             item.svg = element.outerHTML
             if (element.querySelector('filter,mask,pattern,foreignObject,script') !== null) item.unsupportedReason = 'complex SVG feature'
+          } else if (kind === 'media') {
+            const media = element as HTMLVideoElement
+            item.mediaPath = media.currentSrc || media.getAttribute('src') || ''
+            const poster = media.getAttribute('poster')
+            if (poster !== null && poster.length > 0) item.posterPath = poster
+            if (item.mediaPath === '') item.unsupportedReason = 'media source missing'
           } else if (kind === 'table') {
             const table = element as HTMLTableElement
             item.table = [...table.rows].map(row => [...row.cells].map(cell => cell.innerText))
@@ -350,29 +362,176 @@ export class BrowserRuntime {
           } else if (kind === 'shape' && style.backgroundImage !== 'none') {
             item.unsupportedReason = 'gradient or background image on shape'
           }
+          if (element.dataset.pptRaster !== undefined) item.raster = true
+          if (rasterizeShadows && kind !== 'media' && style.boxShadow !== '' && style.boxShadow !== 'none') item.rasterShadow = true
           return item
         }).sort((a, b) => a.z - b.z || a.domOrder - b.domOrder)
         return { page: slideIndex + 1, elements, speakerNotes: [] }
       })
-    }, pageCount)
+    }, { expected: pageCount, rasterizeShadows })
     return { widthPx: 1280, heightPx: 720, slides }
   }
 
   async rasterizeElement(
-    owner: SessionOwner,
-    workspace: string,
-    htmlPath: string,
-    elementId: string,
-    targetInput: string,
+    owner: SessionOwner, workspace: string, htmlPath: string, elementId: string, targetInput: string,
     signal?: AbortSignal,
-  ): Promise<string> {
+  ): Promise<string>
+  async rasterizeElement(
+    owner: SessionOwner, workspace: string, htmlPath: string, elementId: string, targetInput: string,
+    signal: AbortSignal | undefined, includeShadow: true,
+  ): Promise<{ imagePath: string; box: ElementIR['box'] }>
+  async rasterizeElement(
+    owner: SessionOwner, workspace: string, htmlPath: string, elementId: string, targetInput: string,
+    signal?: AbortSignal, includeShadow = false,
+  ): Promise<string | { imagePath: string; box: ElementIR['box'] }> {
     await this.visit(owner, workspace, htmlPath, signal)
     const state = this.requireExisting(owner)
     const target = await resolveWorkspacePath(workspace, targetInput, { createParent: true })
-    const locator = state.page.locator(`[data-ppt-id="${elementId}"]`)
+    const selector = `[data-ppt-id="${elementId}"]`
+    const locator = state.page.locator(selector)
     if (await locator.count() !== 1) throw new PptError('PPT_CREATE_UNSUPPORTED_ELEMENT', `cannot rasterize missing or duplicate element: ${elementId}`)
+    const imagePath = workspaceRelative(workspace, target)
+    if (!includeShadow) {
+      await this.cancellable(owner, locator.screenshot({ path: target, type: 'png', animations: 'disabled' }), signal)
+      return imagePath
+    }
+
+    const bounds = await this.cancellable(owner, locator.evaluate(async element => {
+      await document.fonts.ready
+      const slide = element.closest('.ppt-slide[data-page]')?.getBoundingClientRect()
+      const rect = element.getBoundingClientRect()
+      if (slide === undefined || rect.width <= 0 || rect.height <= 0) return undefined
+      let { left, right, top, bottom } = rect
+      const shadow = getComputedStyle(element).boxShadow
+      // Commas inside serialized colors (rgb(), color(), etc.) are not layer separators.
+      for (const layer of shadow.split(/,(?![^()]*\))/u)) {
+        if (/\binset\b/u.test(layer)) continue
+        const [dx = 0, dy = 0, blur = 0, spread = 0] = (layer.match(/-?(?:\d*\.)?\d+px/gu) ?? []).map(value => Number.parseFloat(value))
+        // Allow headroom for Chromium's blur kernel; leave an alpha margin rather than clipping it.
+        const radius = 2 * blur + spread
+        left = Math.min(left, rect.left + dx - radius)
+        right = Math.max(right, rect.right + dx + radius)
+        top = Math.min(top, rect.top + dy - radius)
+        bottom = Math.max(bottom, rect.bottom + dy + radius)
+      }
+      const x = Math.max(0, Math.floor(Math.max(left, slide.left) + scrollX))
+      const y = Math.max(0, Math.floor(Math.max(top, slide.top) + scrollY))
+      const width = Math.ceil(Math.min(right, slide.right) + scrollX) - x
+      const height = Math.ceil(Math.min(bottom, slide.bottom) + scrollY) - y
+      if (width <= 0 || height <= 0) return undefined
+      return {
+        clip: { x, y, width, height },
+        box: { x: x - scrollX - slide.left, y: y - scrollY - slide.top, w: width, h: height },
+      }
+    }), signal)
+    if (bounds === undefined) throw new PptError('PPT_CREATE_UNSUPPORTED_ELEMENT', `cannot rasterize shadow without visible slide bounds: ${elementId}`)
+
+    // Keep the original layout and ancestor clipping, but paint this leaf alone.
+    const ancestor = `:has(${selector})`
+    const style = `
+      ${ancestor} > :not(${selector}):not(${ancestor}) { filter: opacity(0) !important; }
+      ${ancestor} { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+      ${ancestor}::before, ${ancestor}::after { visibility: hidden !important; }
+    `
+    await this.cancellable(owner, state.page.screenshot({
+      path: target, type: 'png', animations: 'disabled', fullPage: true, omitBackground: true, clip: bounds.clip, style,
+    }), signal)
+    return { imagePath, box: bounds.box }
+  }
+
+  /** Render a built-in SVG in an isolated page, without creating a staging file. */
+  async captureGeneratedSvg(
+    workspace: string, svg: string, width: number, height: number,
+    targetInput: string, options: AtomicWriteOptions = {},
+  ): Promise<string> {
+    throwIfAborted(options.signal)
+    const target = await resolveWorkspacePath(workspace, targetInput)
+    const browser = await this.launch(options.signal)
+    const page = await browser.newPage({ viewport: { width, height }, javaScriptEnabled: false, serviceWorkers: 'block' })
+    const abort = () => { void page.close().catch(() => undefined) }
+    options.signal?.addEventListener('abort', abort, { once: true })
+    try {
+      throwIfAborted(options.signal)
+      await page.route('**/*', route => route.abort())
+      await page.setContent('<!doctype html><meta charset="utf-8"><style>html,body{margin:0}svg{display:block}</style>' + svg,
+        { waitUntil: 'domcontentloaded', timeout: 15_000 })
+      const png = await page.screenshot({ type: 'png', omitBackground: true, timeout: 15_000 })
+      await atomicWriteFile(target, png, options)
+      return workspaceRelative(workspace, target)
+    } catch (error) {
+      throwIfAborted(options.signal)
+      throw error
+    } finally {
+      options.signal?.removeEventListener('abort', abort)
+      await page.close().catch(() => undefined)
+    }
+  }
+
+  /**
+   * Screenshot one element of a plugin-generated asset page. Asset pages live
+   * under the plugin output root (the same boundary visit() enforces) and are
+   * allowed to run script and canvas because they never enter the deck HTML.
+   */
+  async captureAsset(
+    owner: SessionOwner,
+    workspace: string,
+    htmlPathInput: string,
+    selector: string,
+    targetInput: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    await this.visit(owner, workspace, htmlPathInput, signal)
+    const state = this.requireExisting(owner)
+    const target = await resolveWorkspacePath(workspace, targetInput, { createParent: true })
+    const locator = state.page.locator(selector).first()
+    await this.cancellable(owner, locator.waitFor({ state: 'visible', timeout: 15_000 }), signal)
+    await state.page.evaluate(async () => { await document.fonts.ready })
     await this.cancellable(owner, locator.screenshot({ path: target, type: 'png', animations: 'disabled' }), signal)
     return workspaceRelative(workspace, target)
+  }
+
+  /** Capture a selected page; by default measure every slide for audit. */
+  async annotateDeck(
+    owner: SessionOwner, workspace: string, htmlPathInput: string, overlaySvg: string,
+    targetInput: string, signal?: AbortSignal, pageNumber?: number, measureAll = true,
+  ) {
+    await this.visit(owner, workspace, htmlPathInput, signal)
+    const state = this.requireExisting(owner)
+    const target = await resolveWorkspacePath(workspace, targetInput, { createParent: true })
+    await this.cancellable(owner, state.page.evaluate(async () => { await document.fonts.ready }), signal)
+    const { pages, selected } = await state.page.evaluate(({ pageNumber, overlaySvg, measureAll }) => {
+      const slides = [...document.querySelectorAll<HTMLElement>('.ppt-slide[data-page]')]
+      const selected = pageNumber === undefined ? 0 : slides.findIndex(slide => Number(slide.dataset.page) === pageNumber)
+      const active = slides[selected]
+      if (active === undefined) return { selected: -1, pages: [] }
+      const pages = slides.flatMap((slide, index) => {
+        if ((pageNumber !== undefined || !measureAll) && index !== selected) return []
+        const slideBox = slide.getBoundingClientRect()
+        const boxes = [...slide.querySelectorAll<HTMLElement>('[data-ppt-id][data-ppt-kind]')].map(element => {
+          const box = element.getBoundingClientRect()
+          return {
+            id: element.dataset.pptId ?? '', kind: element.dataset.pptKind ?? 'shape',
+            x: box.left - slideBox.left, y: box.top - slideBox.top, width: box.width, height: box.height,
+          }
+        })
+        return [{ page: Number(slide.dataset.page), boxes }]
+      })
+      const layer = document.createElement('div')
+      layer.setAttribute('data-dsh-guide-layer', '')
+      layer.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:9999')
+      layer.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">' + overlaySvg + '</svg>'
+      active.appendChild(layer)
+      return { selected, pages }
+    }, { pageNumber, overlaySvg, measureAll })
+    const current = pages[0]
+    if (selected < 0 || current === undefined) throw new PptError('PPT_GUIDE_INVALID', 'no matching slide for guide preview')
+    const slide = state.page.locator('.ppt-slide[data-page]').nth(selected)
+    try {
+      await this.cancellable(owner, slide.screenshot({ path: target, type: 'png', animations: 'disabled' }), signal)
+    } finally {
+      await slide.locator('[data-dsh-guide-layer]').evaluateAll(layers => layers.forEach(layer => layer.remove())).catch(() => undefined)
+    }
+    return { preview: workspaceRelative(workspace, target), page: current.page, boxes: current.boxes, pages }
   }
 
   async dispose(): Promise<void> {

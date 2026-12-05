@@ -23,4 +23,4 @@ export interface PptxPackageInspection {
     entries: string[];
 }
 export declare function inspectPptxPackage(data: Uint8Array, expectedPages: number): PptxPackageInspection;
-export declare function createPptx(browser: BrowserRuntime, owner: SessionOwner, workspace: string, htmlPathInput: string, outlinePathInput: string, outputPathInput: string, fallbackMode?: PptFallbackMode, signal?: AbortSignal, transitions?: SlideTransitionPlan, animations?: AnimationPlan): Promise<PptCreateResult>;
+export declare function createPptx(browser: BrowserRuntime, owner: SessionOwner, workspace: string, htmlPathInput: string, outlinePathInput: string, outputPathInput: string, fallbackMode?: PptFallbackMode, signal?: AbortSignal, transitions?: SlideTransitionPlan, animations?: AnimationPlan, rasterizeShadows?: boolean): Promise<PptCreateResult>;

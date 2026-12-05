@@ -100,6 +100,50 @@ describe('editable PPTX generation', () => {
     expect(result.rasterized_elements).toEqual([expect.objectContaining({ page: 1, element_id: 'complex', reason: 'complex SVG feature' })])
   })
 
+  it('embeds outward shadow pixels at their slide position without baking in adjacent content', async () => {
+    const outline = await makeOutline('Shadow deck')
+    const tile = await sharp({ create: { width: 20, height: 20, channels: 3, background: '#00f' } }).png().toBuffer()
+    await writeFile(join(workspace.root, outline.artifact_dir, 'assets', 'images', 'tile.png'), tile)
+    const source = `<!doctype html><style>
+      html,body{margin:0}.ppt-slide{width:1280px;height:720px;position:relative;overflow:hidden;background:#fff}
+      .back{position:absolute;left:56px;top:86px;width:200px;height:120px;background:#0f0}
+      .card{position:absolute;left:80px;top:100px;width:100px;height:50px;background:#00f;opacity:.5;
+        box-shadow:20px 10px red, -24px -14px #000, 0 0 4px 2px rgba(0,0,255,.8), inset 0 0 2px red}
+      .edge{position:absolute;left:4px;top:4px;width:20px;height:20px;background:#00f;box-shadow:-10px -10px red}
+    </style><div style="height:800px"></div><section class="ppt-slide" data-page="1">
+      <div class="back" data-ppt-id="back" data-ppt-kind="shape" style="opacity:1!important"></div>
+      <div class="card" data-ppt-id="card" data-ppt-kind="shape"></div>
+      <img class="edge" data-ppt-id="edge" data-ppt-kind="image" src="assets/images/tile.png">
+    </section>`
+    const { html_path } = await createHtmlDeck(browser, owner, workspace.root, outline.outline_path, source,
+      undefined, undefined, false, undefined, { rasterizeShadows: true })
+    const output = `${outline.artifact_dir}/deck.pptx`
+    await expect(createPptx(browser, owner, workspace.root, html_path, outline.outline_path, output))
+      .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+    const result = await createPptx(browser, owner, workspace.root, html_path, outline.outline_path, output,
+      'reject', undefined, undefined, undefined, true)
+    expect(result.native_element_count).toBe(1)
+    expect(result.rasterized_elements.map(({ element_id }) => element_id)).toEqual(['card', 'edge'])
+    const files = unzipSync(await readFile(join(workspace.root, result.pptx_path)))
+    const slideXml = strFromU8(files['ppt/slides/slide1.xml']!)
+    const [card, edge] = slideXml.match(/<p:pic>.*?<\/p:pic>/gsu) ?? []
+    expect(card).toContain('<a:off x="533400" y="819150"/>') // (56, 86) px
+    expect(card).toContain('<a:ext cx="1371600" cy="704850"/>') // (144, 74) px
+    expect(card).not.toContain('alphaModFix')
+    expect(edge).toContain('<a:off x="0" y="0"/>')
+    const images = Object.entries(files).filter(([path]) => /^ppt\/media\/.*\.png$/u.test(path))
+    const { data, info } = await sharp(images[0]![1]).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect(info).toMatchObject({ width: 144, height: 74, channels: 4 })
+    const pixel = (x: number, y: number) => Array.from(data.subarray((y * info.width + x) * 4, (y * info.width + x) * 4 + 4))
+    expect(pixel(134, 45).slice(0, 3)).toEqual([255, 0, 0])
+    expect(pixel(134, 45)[3]).toBeGreaterThan(100)
+    expect(pixel(134, 45)[3]).toBeLessThan(150)
+    expect(pixel(126, 16).slice(0, 3)).toEqual([0, 0, 255])
+    expect(pixel(126, 16)[3]).toBeGreaterThan(0)
+    expect(pixel(140, 2)[3]).toBe(0)
+    expect(await sharp(images[1]![1]).metadata()).toMatchObject({ width: 24, height: 24 })
+  })
+
   it('rejects missing assets and leaves no PPTX on cancellation', async () => {
     const outline = await makeOutline('Missing asset')
     const root = join(workspace.root, outline.artifact_dir)

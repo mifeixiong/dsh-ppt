@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import z from 'schemastery'
+import { registerDesignReference } from './design-reference.ts'
 import { PptError, PPT_ERROR_CODES, type PptErrorCode } from './errors.ts'
 import { isSupportedPlatform } from './platform.ts'
 import { createPptRuntime, type PptRuntime, type PptRuntimeOptions } from './runtime.ts'
@@ -60,4 +61,5 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   ctx.provide('pptRuntime', runtime)
   ctx.effect(() => () => runtime.dispose(), 'dsh-ppt: dispose runtime resources')
+  registerDesignReference(ctx)
 }

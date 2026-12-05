@@ -38,7 +38,7 @@ export interface ElementStyleIR {
 }
 export interface ElementIR {
     id: string;
-    kind: 'text' | 'image' | 'shape' | 'svg' | 'table';
+    kind: 'text' | 'image' | 'shape' | 'svg' | 'table' | 'media' | 'media';
     z: number;
     domOrder: number;
     box: ElementBox;
@@ -48,6 +48,12 @@ export interface ElementIR {
     imagePath?: string;
     svg?: string;
     table?: string[][];
+    mediaPath?: string;
+    posterPath?: string;
+    /** The author asked for this leaf to be published as a picture instead of native shapes. */
+    raster?: boolean;
+    /** A computed CSS box shadow to capture with its painted bounds. */
+    rasterShadow?: boolean;
     unsupportedReason?: string;
 }
 export interface SlideIR {

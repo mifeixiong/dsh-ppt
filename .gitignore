@@ -42,5 +42,6 @@ openspec/
 # make the negation below ineffective, hence the `docs/*` form.
 docs/*
 !docs/agent-workflow.md
+!docs/rahoo-reverse-engineering.md
 ppt-output/
 

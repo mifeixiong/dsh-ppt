@@ -1,8 +1,13 @@
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, validateJsonSchemaValue, valueSchemaSpecToJsonSchema, type InferValue } from '@deepseek-ai/dsh-tools'
 import type {} from './index.ts'
-import { PptError } from './errors.ts'
+import { atomicWriteText } from './atomic.ts'
+import { coverCatalogue, coverSpecWithDefaults, COVER_TEMPLATES, findCoverTemplate, type CoverSpec } from './cover.ts'
+import { stat } from 'node:fs/promises'
+import { asPptError, PptError, throwIfAborted } from './errors.ts'
+import { DESIGN_REFERENCE_NAME, readDesignReference } from './design-reference.ts'
+import { auditLayout, buildGuideSpec, guideCss, guideOverlaySvg } from './guides.ts'
 import { buildFontCatalog, discoverRegisteredFonts, installedFontsAsDiscovered, registeredFont } from './fonts.ts'
 import { installFontFile, listInstalledFonts, type InstalledFontFace } from './font-files.ts'
 import { createHtmlDeck } from './html.ts'
@@ -10,7 +15,8 @@ import { describeImageSearchDegradation } from './image-search.ts'
 import { writePptOutline, SLIDE_LAYOUTS, SLIDE_TYPES } from './outline.ts'
 import { planSlideAnimations, TEXT_ANIMATION_DIRECTIONS, TEXT_ANIMATION_EFFECTS, TEXT_ANIMATION_STARTS, type AnimationPlan, type SlideAnimationPlanEntry, type TextAnimation } from './animation.ts'
 import { SLIDE_TRANSITION_DIRECTIONS, SLIDE_TRANSITION_SPEEDS, SLIDE_TRANSITION_TYPES, type SlideTransition, type SlideTransitionPlan } from './transitions.ts'
-import { resolveWorkspacePath, workspaceRelative } from './paths.ts'
+import { isPathInside, resolveWorkspacePath, workspaceRelative } from './paths.ts'
+import { findPattern, normalizePatternValues, patternCatalogue } from './pattern.ts'
 import { createPptx } from './pptx.ts'
 import { applyVisualReview, type PptQualityReport } from './quality.ts'
 import { PPT_MODE_TOOL_NAMES, PPT_TOOL_NAMES } from './schemas.ts'
@@ -159,6 +165,8 @@ const HTML_OUTPUT = {
     unsupported_css: { type: 'array', items: { type: 'string' }, required: true },
     design_status: { type: 'string', required: true },
     design_validation_path: { type: 'string', required: true },
+    geometry_policy: { type: 'string', required: true },
+    raster_targets: { type: 'array', items: { type: 'string' }, required: true },
     design_findings: {
       type: 'array', required: true,
       items: {
@@ -952,6 +960,8 @@ function htmlTool(ctx: Context) {
       outline_path: { type: 'string', required: true, description: 'Workspace-relative outline.json path returned by ppt_outline.' },
       design_plan_path: { type: 'string', description: 'Workspace-relative design-plan.json path returned by ppt_outline. Optional: when omitted, the design-plan.json sitting next to outline_path is picked up automatically.' },
       strict_design: { type: 'boolean', description: 'Promote deterministic Art Direction heuristic warnings to blocking HTML validation errors.' },
+      geometry_policy: { type: 'string', enum: ['warn', 'strict', 'off'], description: 'How geometry mistakes are treated. warn (default) reports bleed, text overflow, column and art drift as warnings and still builds the deck; strict restores the old gate; off stays silent.' },
+      rasterize_shadows: { type: 'boolean', description: 'When true (default) any leaf whose computed box-shadow is not none is published as a picture so the shadow survives the PPTX.' },
       html: { type: 'string', required: true, description: 'Complete static HTML document with .ppt-slide pages and convertible data-ppt leaves.' },
     },
     output: {
@@ -963,6 +973,10 @@ function htmlTool(ctx: Context) {
       return createHtmlDeck(
         ctx.pptRuntime.browser, owner, workspace, args.outline_path, args.html, exec.signal, args.design_plan_path,
         args.strict_design === true, ctx.pptRuntime.options.fontDirs,
+        {
+          ...(args.geometry_policy === undefined ? {} : { geometryPolicy: args.geometry_policy as 'warn' | 'strict' | 'off' }),
+          rasterizeShadows: args.rasterize_shadows !== false,
+        },
       )
     },
   })
@@ -1088,6 +1102,7 @@ function pptxTool(ctx: Context) {
         type: 'string', enum: ['reject', 'rasterize-element'],
         description: 'Defaults to reject. Use rasterize-element only after explicit user authorization.',
       },
+      rasterize_shadows: { type: 'boolean', description: 'Match html_create: leaves carrying a box-shadow are rasterized instead of losing the shadow. Defaults to true.' },
       finalize_visual_review: {
         type: 'boolean',
         description: 'After read_image review and writing visual-review.json, set true to validate that independent review and recompute the four quality gates without regenerating the PPTX.',
@@ -1152,7 +1167,7 @@ function pptxTool(ctx: Context) {
       }
       const conversion = await createPptx(
         ctx.pptRuntime.browser, owner, workspace, args.html_path, args.outline_path, normalizedOutput,
-        args.fallback_mode, exec.signal, motion.transitions, motion.animations,
+        args.fallback_mode, exec.signal, motion.transitions, motion.animations, args.rasterize_shadows !== false,
       )
       const htmlPreviews = Array.from({ length: conversion.page_count }, (_, index) => join(artifact, 'preview', `page-${String(index + 1).padStart(3, '0')}.png`))
       const report = await ctx.pptRuntime.quality.evaluate(
@@ -1216,6 +1231,387 @@ function pptImageTool(ctx: Context) {
           overall_status: quality.overall_status,
           report_path: workspaceRelative(workspace, join(dirname(await resolveWorkspacePath(workspace, args.pptx_path, { mustExist: true, kind: 'file' })), 'report.json')),
         }),
+      }
+    },
+  })
+}
+
+const PPT_VISUAL_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    action: { type: 'string', required: true },
+    results: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    succeeded: { type: 'integer' },
+    failed: { type: 'integer' },
+    reference: { type: 'string' },
+    format: { type: 'string', enum: ['svg', 'png'] },
+    patterns: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          name: { type: 'string', required: true },
+          name_en: { type: 'string', required: true },
+          tags: { type: 'array', items: { type: 'string' }, required: true },
+          description: { type: 'string', required: true },
+          params: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true },
+        },
+      },
+    },
+    covers: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          name: { type: 'string', required: true },
+          name_en: { type: 'string', required: true },
+          tags: { type: 'array', items: { type: 'string' }, required: true },
+          description: { type: 'string', required: true },
+          defaults: { type: 'object', additionalProperties: true, required: true },
+        },
+      },
+    },
+    id: { type: 'string' },
+    width: { type: 'integer' },
+    height: { type: 'integer' },
+    color: { type: 'string' },
+    seed: { type: 'integer' },
+    svg: { type: 'string' },
+    html: { type: 'string' },
+    path: { type: 'string' },
+    bytes: { type: 'integer' },
+    values: { type: 'object', additionalProperties: true },
+    snippet_image: { type: 'string' },
+    snippet_inline: { type: 'string' },
+    usage: { type: 'string', required: true },
+    warnings: { type: 'array', items: { type: 'string' }, required: true },
+  },
+} as const
+
+const PATTERN_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu
+
+function visualDimension(value: number | undefined, fallback: number, label: string): number {
+  const resolved = value ?? fallback
+  if (!Number.isInteger(resolved) || resolved < 120 || resolved > 4000) {
+    throw new PptError('PPT_VISUAL_INVALID', label + ' must be an integer between 120 and 4000')
+  }
+  return resolved
+}
+
+function visualColor(value: string | undefined, fallback: string): string {
+  if (value === undefined || value === '') return fallback
+  if (!PATTERN_COLOR.test(value)) throw new PptError('PPT_VISUAL_INVALID', 'color must be a hex value such as #0b0d10')
+  return value
+}
+
+/**
+ * ppt_visual surfaces the two rahoo-derived libraries: generative SVG patterns
+ * (textures, HUD marks, halftone, contours) and whole cover-page templates. Both
+ * return markup the author pastes into deck.html, and both can be written to
+ * disk so several pages can reuse one frozen asset.
+ */
+const PPT_VISUAL_ITEM_FIELDS = {
+  format: { type: 'string', enum: ['svg', 'png'], description: 'Pattern output format: svg (default, pure Node) or png (rendered through the plugin browser at the exact canvas size).' },
+  id: { type: 'string', description: 'Pattern id or cover id from action=list, for example halftone or ghost-type.' },
+  width: { type: 'integer', description: 'Canvas width in px for a pattern; 120..4000, defaults to 1280. Covers are always 1280.' },
+  height: { type: 'integer', description: 'Canvas height in px for a pattern; 120..4000, defaults to 720. Covers are always 720.' },
+  color: { type: 'string', description: 'Hex ink colour for the pattern, for example #f4f4f2. Defaults to #111111.' },
+  seed: { type: 'integer', description: 'Seed for stochastic patterns so the same request renders identically; 1..9999, defaults to 1.' },
+  params: { type: 'object', additionalProperties: true, description: 'Optional pattern parameter overrides keyed by the ids returned from action=list, for example {"spacing": 18, "shape": "hexagon"}.' },
+  cover: {
+    type: 'object', additionalProperties: true,
+    description: 'Cover content and palette: title, kicker, subtitle, meta (array of 2..4 strings), index, ghost, accent, ink, paper, font_display, font_body, texture, seed.',
+  },
+  output_path: { type: 'string', description: 'Workspace-relative output: .svg or .png for a pattern, .html for a cover.' },
+  deck_path: { type: 'string', description: 'Workspace-relative deck HTML path; when supplied, image files must be in or under the deck directory.' },
+  element_id: { type: 'string', description: 'Optional unique data-ppt-id for the pattern snippets, e.g. page-3-terrain.' },
+  overwrite: { type: 'boolean', description: 'Allow replacing an existing file at output_path; defaults to false.' },
+} as const
+
+const PPT_VISUAL_ITEM_SPEC = {
+  type: 'object', additionalProperties: false, properties: {
+    action: { type: 'string', enum: ['pattern', 'cover'], required: true }, ...PPT_VISUAL_ITEM_FIELDS,
+  },
+} as const
+const PPT_VISUAL_ITEM_SCHEMA = valueSchemaSpecToJsonSchema(PPT_VISUAL_ITEM_SPEC)
+type PptVisualItem = InferValue<typeof PPT_VISUAL_ITEM_SPEC>
+
+function visualImageSnippet(workspace: string, asset: string, deckFolder: string | undefined, id: string, width: number, height: number): string {
+  const path = deckFolder === undefined ? asset : relative(deckFolder, join(workspace, asset)).split(sep).join('/')
+  const src = path.split('/').map(segment => encodeURIComponent(segment)).join('/')
+  return '<img data-ppt-id="' + id + '" data-ppt-kind="image" src="' + src
+    + '" alt="" style="position:absolute;left:0;top:0;width:' + width + 'px;height:' + height + 'px;object-fit:cover"/>'
+}
+
+function pptVisualTool(ctx: Context) {
+  return defineTool({
+    name: 'ppt_visual',
+    description: [
+      'Generate deck artwork that the constrained HTML deck accepts as native vector leaves.',
+      'action=list returns every generative pattern (textures for backgrounds, dividers and panels) and every cover template with its defaults.',
+      'action=reference loads the optional dsh-ppt-design-reference layout inspiration.',
+      'action=pattern renders one 1280x720 SVG pattern: pick id, set width/height, color, seed and any params override, and optionally write it with output_path so several pages share one frozen asset.',
+      'action=cover renders a complete cover <section class="ppt-slide" data-page="1"> with editable text leaves; pass the deck title, kicker, subtitle, meta and palette, then paste the markup as page 1.',
+      'action=batch accepts an items array and returns ordered per-item results; successful file outputs omit full markup by default.',
+      'Optional deck_path makes the image snippet URL relative to the deck HTML.',
+      'Every generator is deterministic for a given seed, so a regenerated deck keeps the same artwork.',
+    ].join(' '),
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'pattern', 'cover', 'batch', 'reference'], description: 'List generators or render one or more visual assets.' },
+      ...PPT_VISUAL_ITEM_FIELDS,
+      items: {
+        type: 'array', description: 'For action=batch, ordered pattern/cover requests. Each item uses the corresponding single-call fields.',
+        items: { type: 'json', description: 'A pattern or cover request object, for example {"action":"pattern","id":"polygonMap","output_path":"art/terrain.svg"}.' },
+      },
+      include_markup: { type: 'boolean', description: 'Batch only: also return inline SVG/HTML for items written to disk (default false).' },
+    },
+    output: {
+      schema: PPT_VISUAL_OUTPUT,
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      const { workspace } = browserExecution(exec)
+      const usage = 'Use patterns and cover markup as optional design sources. Embed each pattern as its own leaf; use unique data-ppt-id values across the deck.'
+      if (args.action === 'list') {
+        return {
+          action: 'list',
+          patterns: patternCatalogue(),
+          covers: coverCatalogue(),
+          usage,
+          warnings: [],
+        }
+      }
+      if (args.action === 'reference') {
+        const guide = await readDesignReference(exec.signal)
+        if (guide === undefined) throw new PptError('PPT_CAPABILITY_UNAVAILABLE', 'the packaged design reference is unavailable')
+        return { action: 'reference', id: DESIGN_REFERENCE_NAME, reference: guide.content, usage, warnings: [] }
+      }
+      async function render(item: PptVisualItem) {
+        const args = item
+        const id = args.id?.trim() ?? ''
+        if (id === '') throw new PptError('PPT_VISUAL_INVALID', 'ppt_visual ' + args.action + ' requires id')
+        if (args.action === 'pattern') {
+          const generator = findPattern(id)
+          if (generator === undefined) {
+            throw new PptError('PPT_VISUAL_INVALID', 'unknown pattern id: ' + id, { details: { available: patternCatalogue().map(entry => entry.id) } })
+          }
+          const deckFolder = args.deck_path === undefined ? undefined : dirname(await resolveWorkspacePath(workspace, args.deck_path))
+          const elementId = args.element_id ?? 'decor-' + generator.id
+          if (!/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/u.test(elementId)) {
+            throw new PptError('PPT_VISUAL_INVALID', 'element_id must match the deck data-ppt-id syntax')
+          }
+          const output = args.output_path ? await resolveWorkspacePath(workspace, args.output_path) : undefined
+          if (output !== undefined && deckFolder !== undefined && !isPathInside(deckFolder, output)) {
+            throw new PptError('PPT_VISUAL_INVALID', 'output_path must be under the directory of deck_path')
+          }
+          const width = visualDimension(args.width, 1280, 'width')
+          const height = visualDimension(args.height, 720, 'height')
+          const color = visualColor(args.color, '#111111')
+          const seed = Number.isInteger(args.seed) && args.seed !== undefined ? Math.min(9999, Math.max(1, args.seed)) : 1
+          const values = normalizePatternValues(generator, args.params as Record<string, number | string> | undefined)
+          const explicitSeed = typeof args.params === 'object' && args.params !== null && 'seed' in args.params
+          if (!explicitSeed && generator.params.seed !== undefined) values.seed = seed
+          const svg = generator.render({ width, height, color, values, seed })
+          if ((args.format ?? 'svg') === 'png') {
+            if (output === undefined || !/\.png$/iu.test(output)) {
+              throw new PptError('PPT_VISUAL_INVALID', 'format=png requires output_path ending in .png')
+            }
+            const pngPath = await ctx.pptRuntime.browser.captureGeneratedSvg(workspace, svg, width, height, output,
+              { overwrite: args.overwrite === true, signal: exec.signal })
+            const pngInfo = await stat(join(workspace, pngPath))
+            return {
+              action: 'pattern',
+              id: generator.id,
+              format: 'png' as const,
+              width, height, color, seed,
+              values,
+              path: pngPath,
+              bytes: pngInfo.size,
+              snippet_image: visualImageSnippet(workspace, pngPath, deckFolder, elementId, width, height),
+              usage,
+              warnings: ['png rendering depends on the plugin browser; keep the svg original if the deck should stay resolution independent'],
+            }
+          }
+          let path: string | undefined
+          if (output !== undefined) {
+            if (!/\.svg$/iu.test(output)) throw new PptError('PPT_VISUAL_INVALID', 'a pattern output_path must end with .svg')
+            await atomicWriteText(output, svg, { overwrite: args.overwrite === true, signal: exec.signal })
+            path = workspaceRelative(workspace, output)
+          }
+          return {
+            action: 'pattern',
+            id: generator.id,
+            width, height, color, seed,
+            values,
+            svg,
+            ...(path === undefined ? {} : { path, bytes: Buffer.byteLength(svg) }),
+            snippet_image: visualImageSnippet(workspace, path ?? 'assets/' + id + '.svg', path === undefined ? undefined : deckFolder, elementId, 1280, 720),
+            snippet_inline: '<svg data-ppt-id="' + elementId + '" data-ppt-kind="svg" xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" style="position:absolute;left:0;top:0">'
+              + svg.replace(/^<svg[^>]*>/u, '').replace(/<\/svg>$/u, '') + '</svg>',
+            usage,
+            warnings: path === undefined ? ['no output_path was given; the markup is returned inline and was not written to disk'] : [],
+          }
+        }
+        const template = findCoverTemplate(id)
+        if (template === undefined) {
+          throw new PptError('PPT_VISUAL_INVALID', 'unknown cover id: ' + id, { details: { available: COVER_TEMPLATES.map(entry => entry.id) } })
+        }
+        const provided = typeof args.cover === 'object' && args.cover !== null ? args.cover as Partial<CoverSpec> : {}
+        if (provided.title !== undefined && typeof provided.title !== 'string') throw new PptError('PPT_VISUAL_INVALID', 'cover.title must be a string')
+        if (provided.meta !== undefined && (!Array.isArray(provided.meta) || provided.meta.some(item => typeof item !== 'string'))) {
+          throw new PptError('PPT_VISUAL_INVALID', 'cover.meta must be an array of strings')
+        }
+        const spec = coverSpecWithDefaults(template, { ...provided, ...(args.seed === undefined ? {} : { seed: args.seed }) })
+        const html = template.render(spec)
+        let path: string | undefined
+        if (args.output_path !== undefined && args.output_path !== '') {
+          if (!/\.html?$/iu.test(args.output_path)) throw new PptError('PPT_VISUAL_INVALID', 'a cover output_path must end with .html')
+          const target = await resolveWorkspacePath(workspace, args.output_path)
+          await atomicWriteText(target, html, { overwrite: args.overwrite === true, signal: exec.signal })
+          path = workspaceRelative(workspace, target)
+        }
+        return {
+          action: 'cover',
+          id: template.id,
+          html,
+          ...(path === undefined ? {} : { path, bytes: Buffer.byteLength(html) }),
+          usage,
+          warnings: [
+            'the cover uses ppt_visual default fonts; replace them with the families ppt_outline actually kept for this deck',
+            'add data-art-composition, data-art-density and data-art-background to the section when the deck runs in directed mode',
+          ],
+        }
+      }
+      if (args.action !== 'batch') return render({ ...args, action: args.action })
+      if (args.items === undefined || args.items.length === 0 || args.items.length > 32) {
+        throw new PptError('PPT_VISUAL_INVALID', 'action=batch requires 1..32 items')
+      }
+      const results = []
+      let succeeded = 0
+      for (const [index, item] of args.items.entries()) {
+        throwIfAborted(exec.signal)
+        try {
+          const violations = validateJsonSchemaValue(PPT_VISUAL_ITEM_SCHEMA, item, 'items[' + index + ']')
+          if (violations.length > 0) throw new PptError('PPT_VISUAL_INVALID', violations.join('; '))
+          const { usage: _usage, ...result } = await render(item as PptVisualItem)
+          const metadata: Record<string, unknown> = { index, ok: true, ...result }
+          if (args.include_markup !== true && result.path !== undefined) {
+            delete metadata.svg
+            delete metadata.html
+            delete metadata.snippet_inline
+          }
+          results.push(jsonRecord(metadata))
+          succeeded += 1
+        } catch (error) {
+          throwIfAborted(exec.signal)
+          const { code, message } = asPptError(error, 'PPT_ASSET_RENDER_FAILED')
+          results.push({ index, ok: false, error: { code, message } })
+        }
+      }
+      return { action: 'batch', results, succeeded, failed: results.length - succeeded, usage, warnings: [] }
+    },
+  })
+}
+
+
+/** Plain-JSON view of a typed structure so a tool output schema can carry it verbatim. */
+function jsonRecord(value: unknown): Record<string, never> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, never>
+}
+
+const PPT_GUIDES_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    action: { type: 'string', required: true },
+    spec: { type: 'object', additionalProperties: true },
+    css: { type: 'string' },
+    preview: { type: 'string' },
+    preview_page: { type: 'integer' },
+    path: { type: 'string' },
+    audit: { type: 'object', additionalProperties: true },
+    usage: { type: 'string', required: true },
+    warnings: { type: 'array', items: { type: 'string' }, required: true },
+  },
+} as const
+
+/**
+ * ppt_guides hands the author a reference frame instead of a gate. plan returns
+ * the numbers (margins, columns, baseline, bleed, zones, type ramp), css returns
+ * a stylesheet with the same numbers as custom properties, and overlay/audit
+ * measure a real deck: the overlay is a picture, the audit is a list of deltas,
+ * and neither one blocks the build.
+ */
+function pptGuidesTool(ctx: Context) {
+  return defineTool({
+    name: 'ppt_guides',
+    description: [
+      'Give the deck an explicit layout reference frame and measure against it without blocking anything.',
+      'action=plan returns margins, safe area, 12-column grid, 8px baseline, bleed band, optical zones, type ramp and z bands.',
+      'action=css returns optional utility classes that pass the deck CSS validator.',
+      'action=overlay renders a deck page with the guides drawn on top and returns the PNG path so read_image can check alignment.',
+      'action=audit measures all pages unless page is set, and returns drift by page. Findings are advisory.',
+    ].join(' '),
+    parameters: {
+      action: { type: 'string', required: true, enum: ['plan', 'css', 'overlay', 'audit'], description: 'What to produce.' },
+      columns: { type: 'integer', description: 'Column count, 1..24; defaults to 12.' },
+      gutter: { type: 'number', description: 'Gutter in px, 0..96; defaults to 24.' },
+      margin_x: { type: 'number', description: 'Horizontal margin in px; defaults to 72.' },
+      margin_y: { type: 'number', description: 'Vertical margin in px; defaults to 64.' },
+      baseline: { type: 'number', description: 'Baseline grid in px, 2..32; defaults to 8.' },
+      bleed: { type: 'number', description: 'Allowed bleed in px, 0..120; defaults to 24.' },
+      color: { type: 'string', description: 'Guide colour for the overlay, hex; defaults to #ff2d55.' },
+      deck_path: { type: 'string', description: 'Workspace-relative deck.html for overlay and audit.' },
+      page: { type: 'integer', description: 'Optional data-page number. Audit defaults to all pages; the preview defaults to the first slide.' },
+      output_path: { type: 'string', description: 'Optional overlay PNG path or CSS output path.' },
+    },
+    output: {
+      schema: PPT_GUIDES_OUTPUT,
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      const { owner, workspace } = browserExecution(exec)
+      const spec = buildGuideSpec({
+        ...(args.columns === undefined ? {} : { columns: args.columns }),
+        ...(args.gutter === undefined ? {} : { gutter: args.gutter }),
+        ...(args.margin_x === undefined ? {} : { marginX: args.margin_x }),
+        ...(args.margin_y === undefined ? {} : { marginY: args.margin_y }),
+        ...(args.baseline === undefined ? {} : { baseline: args.baseline }),
+        ...(args.bleed === undefined ? {} : { bleed: args.bleed }),
+      })
+      const usage = 'The frame is a reference, not a rulebook: bleed, off-column placement and deliberate asymmetry are legal. Use audit numbers to justify drift, not to erase it.'
+      if (args.action === 'plan') return { action: 'plan', spec: jsonRecord(spec), usage, warnings: [] }
+      if (args.action === 'css') {
+        const css = guideCss(spec)
+        let path: string | undefined
+        if (args.output_path !== undefined && args.output_path !== '') {
+          const target = await resolveWorkspacePath(workspace, args.output_path, { createParent: true })
+          await atomicWriteText(target, css, { overwrite: true, signal: exec.signal })
+          path = workspaceRelative(workspace, target)
+        }
+        return { action: 'css', css, ...(path === undefined ? {} : { path }), usage, warnings: [] }
+      }
+      const deck = args.deck_path?.trim() ?? ''
+      if (deck === '') throw new PptError('PPT_GUIDE_INVALID', 'ppt_guides ' + args.action + ' requires deck_path')
+      const deckPath = await resolveWorkspacePath(workspace, deck, { mustExist: true, kind: 'file' })
+      const previewInput = args.output_path ?? join(dirname(deckPath), 'preview', 'guide-' + args.action + (args.page === undefined ? '' : '-page-' + args.page) + '.png')
+      const annotated = await ctx.pptRuntime.browser.annotateDeck(
+        owner, workspace, deckPath, guideOverlaySvg(spec, visualColor(args.color, '#ff2d55')), previewInput, exec.signal, args.page, args.action === 'audit',
+      )
+      const pages = annotated.pages.map(({ page, boxes }) => ({ page, ...auditLayout(spec, boxes) }))
+      const report = pages[0]
+      const outside = pages.reduce((sum, page) => sum + page.outside_canvas, 0)
+      return {
+        action: args.action,
+        spec: jsonRecord(spec),
+        preview: annotated.preview,
+        preview_page: annotated.page,
+        ...(args.action === 'audit' && report !== undefined ? { audit: jsonRecord({ ...report, pages }) } : {}),
+        usage,
+        warnings: outside > 0 ? [outside + ' leaves extend beyond the bleed allowance on the measured pages; check whether this is deliberate'] : [],
       }
     },
   })
@@ -1302,6 +1698,8 @@ export function apply(ctx: Context): void {
     ppt_image: 'Render or capture a real PPTX to normalized per-slide PNGs and contact sheets using an internal platform adapter.',
     ppt_outline: 'Validate and atomically save the strict JSON PPT outline authored by the current agent.',
     ppt_themes: 'List the built-in deck themes and read one palette and rhythm before the Art Direction pass.',
+    ppt_visual: 'List generative SVG patterns and cover templates, then render one as deck-ready markup.',
+    ppt_guides: 'Return the layout reference frame, its stylesheet, a guide overlay PNG, and an alignment audit.',
     python: 'Run bounded non-interactive Python for data analysis, charts, and image processing.',
   }
   for (const tool of browserTools(ctx)) ctx.tools.register(tool)
@@ -1309,11 +1707,13 @@ export function apply(ctx: Context): void {
   ctx.tools.register(imageSearchTool(ctx))
   ctx.tools.register(pptFontsTool(ctx))
   ctx.tools.register(pptThemesTool())
+  ctx.tools.register(pptVisualTool(ctx))
+  ctx.tools.register(pptGuidesTool(ctx))
   ctx.tools.register(outlineTool(ctx))
   ctx.tools.register(htmlTool(ctx))
   ctx.tools.register(pptxTool(ctx))
   ctx.tools.register(pptImageTool(ctx))
-  const implemented = new Set(['browser_click', 'browser_find', 'browser_scroll_down', 'browser_scroll_up', 'browser_visit', 'html_create', 'image_search', 'ppt_create', 'ppt_fonts', 'ppt_image', 'ppt_outline', 'ppt_themes', 'python'])
+  const implemented = new Set(['browser_click', 'browser_find', 'browser_scroll_down', 'browser_scroll_up', 'browser_visit', 'html_create', 'image_search', 'ppt_create', 'ppt_fonts', 'ppt_image', 'ppt_outline', 'ppt_themes', 'ppt_visual', 'ppt_guides', 'python'])
   for (const toolName of PPT_TOOL_NAMES) {
     if (!implemented.has(toolName)) ctx.tools.register(unavailableTool(toolName, descriptions[toolName], {}))
   }

@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createHtmlDeck, validateDeckHtmlSource } from '../../src/html.ts'
 import { validateArtDirection } from '../../src/art-direction.ts'
@@ -35,7 +37,9 @@ describe('constrained HTML contract', () => {
         .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
 
       const noAnchor = directed.replace(' data-art-role="visual-anchor"', '')
-      await expect(validateDeckHtmlSource(workspace.root, workspace.root, noAnchor, 1, plan))
+      const warned = await validateDeckHtmlSource(workspace.root, workspace.root, noAnchor, 1, plan)
+      expect(warned.designFindings.map(finding => finding.code)).toContain('ART_ANCHOR_DRIFT')
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, noAnchor, 1, plan, false, { geometryPolicy: 'strict' }))
         .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
     } finally { await workspace.cleanup() }
   })
@@ -69,5 +73,62 @@ describe('constrained HTML contract', () => {
           .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
       } finally { await workspace.cleanup() }
     }
+  })
+
+  it('reports bleed and overflow as advisories, and keeps them as errors in strict mode', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const bleeding = html('<section class="ppt-slide" data-page="1"><div data-ppt-id="plate" data-ppt-kind="shape" style="position:absolute;left:-40px;top:-40px;width:200px;height:200px;background:#111"></div><h1 data-ppt-id="t" data-ppt-kind="text" style="position:absolute;left:80px;top:80px">T</h1></section>')
+      const relaxed = await validateDeckHtmlSource(workspace.root, workspace.root, bleeding, 1)
+      expect(relaxed.warnings.length).toBe(0)
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, bleeding, 1, undefined, false, { geometryPolicy: 'strict' }))
+        .resolves.toBeDefined()
+      const bold = html('<section class="ppt-slide" data-page="1"><h1 data-ppt-id="t" data-ppt-kind="text" style="position:absolute;left:80px;top:80px;width:40px;height:20px;font-size:64px;white-space:nowrap">TOO WIDE</h1></section>')
+      const overflowRelaxed = await validateDeckHtmlSource(workspace.root, workspace.root, bold, 1, undefined, false, { geometryPolicy: 'warn' })
+      expect(overflowRelaxed.unsupported).toEqual([])
+    } finally { await workspace.cleanup() }
+  })
+
+  it('accepts a local video media leaf and rejects remote or mistyped sources', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      // Static validation requires existing regular files, without decoding their contents.
+      await Promise.all(['clip.mp4', 'clip.gif'].map(name => writeFile(join(workspace.root, name), Buffer.alloc(0))))
+      const make = (attrs: string): string => html(`<section class="ppt-slide" data-page="1"><video data-ppt-id="clip" data-ppt-kind="media" ${attrs} style="position:absolute;left:0;top:0;width:640px;height:360px"></video><h1 data-ppt-id="t" data-ppt-kind="text" style="position:absolute;left:80px;top:600px">T</h1></section>`)
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, make('src="clip.mp4" muted loop'), 1)).resolves.toBeDefined()
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, make('src="https://example.com/clip.mp4"'), 1))
+        .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, make('src="clip.gif"'), 1))
+        .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+    } finally { await workspace.cleanup() }
+  })
+
+  it('accepts box-shadow only with shadow rasterization and preserves the other CSS restrictions', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const slide = '<section class="ppt-slide" data-page="1"><div data-ppt-id="card" data-ppt-kind="shape" style="color:#000; BOX-SHADOW: 8px 4px red"></div></section>'
+      const shadow = html(slide, '[data-ppt-id="card"] { box-shadow: 5px 3px blue }')
+      const optedIn = { geometryPolicy: 'strict', rasterizeShadows: true } as const
+      await expect(validateDeckHtmlSource(workspace.root, workspace.root, shadow, 1, undefined, false, optedIn))
+        .resolves.toMatchObject({ unsupported: [] })
+      const inlineOnly = html(slide.replace('<div data-ppt-id="card"', '<div style="color:#123"></div><div data-ppt-id="card"').replace('color:#000; BOX-SHADOW', 'BOX-SHADOW'))
+      for (const source of [shadow, inlineOnly]) {
+        await expect(validateDeckHtmlSource(workspace.root, workspace.root, source, 1, undefined, false, { rasterizeShadows: false }))
+          .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+      }
+      for (const declaration of ['filter: blur(3px)', 'background-image: url(https://example.com/pic.png)']) {
+        await expect(validateDeckHtmlSource(workspace.root, workspace.root, html(slide, '.ppt-slide{' + declaration + '}'), 1, undefined, false, optedIn))
+          .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+      }
+    } finally { await workspace.cleanup() }
+  })
+
+  it('collects declared raster targets', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const source = html('<section class="ppt-slide" data-page="1"><div data-ppt-id="glass" data-ppt-kind="shape" data-ppt-raster style="position:absolute;left:80px;top:80px;width:200px;height:120px;background:#123"></div><h1 data-ppt-id="t" data-ppt-kind="text" style="position:absolute;left:80px;top:40px">T</h1></section>')
+      const result = await validateDeckHtmlSource(workspace.root, workspace.root, source, 1)
+      expect(result.rasterTargets).toEqual(['glass'])
+    } finally { await workspace.cleanup() }
   })
 })

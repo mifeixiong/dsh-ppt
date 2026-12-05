@@ -83,7 +83,7 @@ The plugin runs inside the DSH host process. Generation, re-rendering, and quali
 
 | Item | Requirement | Notes |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.2.0-rc.2` or newer | The plugin declares 19 `@deepseek-ai/*` peer dependencies (18 at `^0.2.0-rc.2`, plus `@deepseek-ai/cordis` at `^4.0.1`). A mismatched runtime refuses to load the plugin, so neither PPT mode nor its 21 tools get mounted |
+| DeepSeek Harness | `0.2.0-rc.2` or newer | The plugin declares 19 `@deepseek-ai/*` peer dependencies (18 at `^0.2.0-rc.2`, plus `@deepseek-ai/cordis` at `^4.0.1`). A mismatched runtime refuses to load the plugin, so neither PPT mode nor its 22 tools get mounted |
 | Node.js | `>= 20.19.0` | Declared by `engines.node` in `package.json` |
 | Operating system | Windows / macOS / Linux | `os` in `package.json` lists only `win32`, `darwin`, and `linux`. Any other platform fails at load time with `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium-based browser | Chrome, Chromium, or Edge installed locally | Used for HTML validation rendering, `browser_visit`, and HTML preview screenshots. `playwright install` is not needed: the plugin probes for a local executable and then launches it explicitly via `chromium.launch({ executablePath })` |
@@ -271,7 +271,13 @@ To follow a client brand instead, read its public style guide with `browser_visi
 - Canvas 1280×720, margins 72px horizontal / 64px vertical, content area 1136×592, 12 columns with 24px gutters, radii limited to 4 / 8 / 12px
 - Type scale: cover title 72px, page title 44px, section title 32px, lead 26px, body 24px, caption 16px, metric 88px, code 17px
 - Ornament is a closed set: 1px and 2px borders, radii, tonal steps, opacity, z-index, type contrast, grid alignment, and solid or `linear-gradient` backgrounds
-- `box-shadow`, `transform`, `filter`, `clip-path` and `content` are rejected outright, so depth comes from borders and tonal steps and the HTML preview cannot diverge from the PPTX
+- `transform`, `filter`, `clip-path` and `content` remain unsupported. Shadowed leaves can be rasterized with `rasterize_shadows` (on by default in the tools), trading editability for appearance
+
+## Optional artwork and design references
+
+Use `ppt_visual(action="list")` to discover patterns and cover layouts. `polygonMap` draws an isometric terrain with shaded prism faces and fits it to the requested canvas. To produce several files in one call, use `action="batch"` with an ordered `items` array of pattern or cover requests. The response reports success and errors per item; file-backed items omit full markup unless `include_markup` is set. Set `deck_path` for image URLs relative to that deck.
+
+In PPT mode, call `ppt_visual(action="reference")`, or load the DSH skill `dsh-ppt-design-reference`, for optional editorial layout, Swiss-grid, and data storytelling ideas. `ppt_guides` can return optional CSS utilities, an overlay for a selected page, or layout observations across all pages. Neither reference enforces a design or template.
 
 ## Motion and fonts
 
@@ -339,7 +345,7 @@ Each completed task creates a standalone folder inside `ppt-output/`:
 
 ## Multi-Agent Workflow
 
-A deck can also be produced by several agents working in parallel: one scouting images, one gathering source material, one authoring the frame (outline + Art Direction), and a lead agent that integrates, verifies, and delivers the PPTX. The plugin supplies a fixed 21-tool surface and a strictly validated artifact contract; the split itself is arranged at the session layer.
+A deck can also be produced by several agents working in parallel: one scouting images, one gathering source material, one authoring the frame (outline + Art Direction), and a lead agent that integrates, verifies, and delivers the PPTX. The plugin supplies a fixed 22-tool surface and a strictly validated artifact contract; the split itself is arranged at the session layer.
 
 - 🔍 **Image scout**: writes image candidates into a candidate pool only, never into the artifact directory. Searching and freezing are separate steps — freezing belongs to the lead agent.
 - 📚 **Research agent**: writes sourced notes and structured data points only.

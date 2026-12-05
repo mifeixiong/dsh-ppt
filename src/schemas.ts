@@ -26,9 +26,11 @@ export const PPT_TOOL_NAMES = [
   'image_search',
   'ppt_create',
   'ppt_fonts',
+  'ppt_guides',
   'ppt_image',
   'ppt_outline',
   'ppt_themes',
+  'ppt_visual',
   'python',
 ] as const
 

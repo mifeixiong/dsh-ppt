@@ -11,7 +11,8 @@ import { pxToInches, pxToPoints, SLIDE_HEIGHT_IN, SLIDE_WIDTH_IN } from './ir.ts
 import { validatePptOutline } from './outline.ts'
 import { isLocalFilesystemPath, isPathInside, resolveWorkspacePath, workspaceRelative } from './paths.ts'
 import type { SessionOwner } from './session-resources.ts'
-import { validateDeckHtmlSource } from './html.ts'
+import { resolveDeckAsset, validateDeckHtmlSource } from './html.ts'
+import { DEFAULT_LIMITS } from './limits.ts'
 import { rewritePptxTransitions, type SlideTransitionPlan } from './transitions.ts'
 import { rewritePptxAnimations, type AnimationPlan } from './animation.ts'
 
@@ -96,7 +97,20 @@ function imageSource(pathOrUrl: string, workspace: string, artifactRoot: string)
   return path
 }
 
-function addNativeElement(pptx: PptxGenJS, slide: ReturnType<PptxGenJS['addSlide']>, element: ElementIR, workspace: string, artifactRoot: string): void {
+async function readMediaPoster(workspace: string, artifactRoot: string, reference: string): Promise<string> {
+  try {
+    const path = await resolveDeckAsset(workspace, artifactRoot, reference)
+    const bytes = await readFile(path)
+    // PptxGenJS stores the poster as a PNG part, regardless of the input format.
+    const isPng = bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    const png = isPng ? bytes : await (await import('sharp')).default(bytes, { limitInputPixels: DEFAULT_LIMITS.maxImagePixels }).png().toBuffer()
+    return 'data:image/png;base64,' + png.toString('base64')
+  } catch (cause) {
+    throw new PptError('PPT_CREATE_ASSET_MISSING', 'invalid media poster: ' + reference, { cause })
+  }
+}
+
+async function addNativeElement(pptx: PptxGenJS, slide: ReturnType<PptxGenJS['addSlide']>, element: ElementIR, workspace: string, artifactRoot: string): Promise<void> {
   const base = baseOptions(element)
   if (element.kind === 'text') {
     const runs = (element.runs ?? []).map(run => ({
@@ -121,6 +135,16 @@ function addNativeElement(pptx: PptxGenJS, slide: ReturnType<PptxGenJS['addSlide
     if (element.svg === undefined) throw new PptError('PPT_CREATE_UNSUPPORTED_ELEMENT', `SVG markup missing for ${element.id}`)
     const data = `data:image/svg+xml;base64,${Buffer.from(element.svg).toString('base64')}`
     slide.addImage({ data, ...base, sizing: { type: 'contain', w: base.w, h: base.h } })
+    return
+  }
+  if (element.kind === 'media') {
+    if (element.mediaPath === undefined) throw new PptError('PPT_CREATE_ASSET_MISSING', `media path missing for ${element.id}`)
+    const path = isLocalFilesystemPath(element.mediaPath) || element.mediaPath.startsWith('file:')
+      ? await resolveWorkspacePath(workspace, imageSource(element.mediaPath, workspace, artifactRoot), { mustExist: true, kind: 'file' })
+      : await resolveDeckAsset(workspace, artifactRoot, element.mediaPath)
+    if (!isPathInside(artifactRoot, path)) throw new PptError('PPT_CREATE_ASSET_MISSING', 'media is outside the artifact directory')
+    const cover = !element.posterPath?.trim() ? undefined : await readMediaPoster(workspace, artifactRoot, element.posterPath)
+    slide.addMedia({ type: 'video', path, ...(cover === undefined ? {} : { cover }), ...base })
     return
   }
   if (element.kind === 'table') {
@@ -217,6 +241,7 @@ export async function createPptx(
   signal?: AbortSignal,
   transitions?: SlideTransitionPlan,
   animations?: AnimationPlan,
+  rasterizeShadows = false,
 ): Promise<PptCreateResult> {
   throwIfAborted(signal, 'PPT_CREATE_ABORTED')
   const [htmlPath, outlinePath, outputPath] = await Promise.all([
@@ -230,7 +255,7 @@ export async function createPptx(
   }
   const outline = validatePptOutline(JSON.parse(await readFile(outlinePath, 'utf8')))
   try {
-    await validateDeckHtmlSource(workspace, artifactRoot, await readFile(htmlPath, 'utf8'), outline.length)
+    await validateDeckHtmlSource(workspace, artifactRoot, await readFile(htmlPath, 'utf8'), outline.length, undefined, false, { rasterizeShadows })
   } catch (error) {
     const issues = error instanceof PptError && Array.isArray(error.details?.issues) ? error.details.issues.map(String) : []
     if (issues.some(issue => /missing or invalid local asset/iu.test(issue))) {
@@ -240,7 +265,7 @@ export async function createPptx(
   }
   let ir: DeckIR
   try {
-    ir = await browser.extractDeckIr(owner, workspace, htmlPath, outline.length, signal)
+    ir = await browser.extractDeckIr(owner, workspace, htmlPath, outline.length, signal, rasterizeShadows)
   } catch (error) {
     if (signal?.aborted) throw new PptError('PPT_CREATE_ABORTED', 'PPTX creation was cancelled', { cause: error })
     throw error
@@ -251,16 +276,28 @@ export async function createPptx(
   const rasterized: RasterizedElementRecord[] = []
   for (const slide of ir.slides) {
     for (const element of slide.elements) {
-      if (element.unsupportedReason === undefined) continue
-      if (fallbackMode !== 'rasterize-element') {
+      const declared = element.raster === true && element.kind !== 'image' && element.kind !== 'media'
+      if (element.unsupportedReason === undefined && !declared && element.rasterShadow !== true) continue
+      if (element.unsupportedReason !== undefined && fallbackMode !== 'rasterize-element') {
         throw new PptError('PPT_CREATE_UNSUPPORTED_ELEMENT', `page ${slide.page} element ${element.id}: ${element.unsupportedReason}`)
       }
+      const reason = element.unsupportedReason ?? (declared ? 'declared raster' : 'box-shadow')
       const target = join(artifactRoot, 'assets', 'rasterized', `page-${slide.page}-${element.id}.png`)
-      const imagePath = await browser.rasterizeElement(owner, workspace, htmlPath, element.id, target, signal)
-      rasterized.push({ page: slide.page, element_id: element.id, reason: element.unsupportedReason, image_path: imagePath })
+      let imagePath: string
+      if (element.rasterShadow === true) {
+        const capture = await browser.rasterizeElement(owner, workspace, htmlPath, element.id, target, signal, true)
+        imagePath = capture.imagePath
+        element.box = capture.box
+        // The transparent capture already includes the element's opacity.
+        element.style.opacity = 1
+      } else {
+        imagePath = await browser.rasterizeElement(owner, workspace, htmlPath, element.id, target, signal)
+      }
+      rasterized.push({ page: slide.page, element_id: element.id, reason, image_path: imagePath })
       element.kind = 'image'
       element.imagePath = join(workspace, imagePath)
       delete element.unsupportedReason
+      delete element.raster
     }
   }
 
@@ -275,7 +312,7 @@ export async function createPptx(
   for (const slideIr of ir.slides) {
     const slide = pptx.addSlide()
     for (const element of slideIr.elements) {
-      addNativeElement(pptx, slide, element, workspace, artifactRoot)
+      await addNativeElement(pptx, slide, element, workspace, artifactRoot)
       if (!rasterized.some(item => item.page === slideIr.page && item.element_id === element.id)) nativeElementCount += 1
     }
     if (slideIr.speakerNotes.length > 0) slide.addNotes(slideIr.speakerNotes.join('\n\n'))

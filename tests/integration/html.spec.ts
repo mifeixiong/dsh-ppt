@@ -56,8 +56,11 @@ describe('HTML browser preview and layout validation', () => {
 
   it('rejects text overflow and element bounds before committing deck.html', async () => {
     const overflowing = deckHtml('.body{width:20px;height:20px;white-space:nowrap}.title{left:1250px;width:200px}')
-    await expect(createHtmlDeck(browser, owner, workspace.root, outlinePath, overflowing))
+    await expect(createHtmlDeck(browser, owner, workspace.root, outlinePath, overflowing,
+      undefined, undefined, false, undefined, { geometryPolicy: 'strict' }))
       .rejects.toMatchObject({ code: 'HTML_CREATE_VALIDATION_FAILED' })
+    const warning = await createHtmlDeck(browser, owner, workspace.root, outlinePath, overflowing)
+    expect(warning.warnings).toEqual(expect.arrayContaining([expect.stringContaining('bleed'), expect.stringContaining('overflows')]))
   })
 
   it('renders a directed deck and persists browser-backed design fidelity evidence', async () => {

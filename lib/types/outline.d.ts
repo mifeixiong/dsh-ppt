@@ -40,8 +40,8 @@ export declare const OutlineContentItemSchema: z.ZodDiscriminatedUnion<[z.ZodObj
         table: "table";
         area: "area";
         line: "line";
-        waterfall: "waterfall";
         bar: "bar";
+        waterfall: "waterfall";
         pie: "pie";
         donut: "donut";
         scatter: "scatter";
@@ -115,8 +115,8 @@ export declare const PptOutlineSchema: z.ZodArray<z.ZodObject<{
             table: "table";
             area: "area";
             line: "line";
-            waterfall: "waterfall";
             bar: "bar";
+            waterfall: "waterfall";
             pie: "pie";
             donut: "donut";
             scatter: "scatter";
@@ -143,11 +143,11 @@ export declare const PptOutlineSchema: z.ZodArray<z.ZodObject<{
             "full-bleed": "full-bleed";
             closing: "closing";
             center: "center";
+            grid: "grid";
             cover: "cover";
             "title-content": "title-content";
             "two-column": "two-column";
             "three-column": "three-column";
-            grid: "grid";
             "hero-image": "hero-image";
             "image-left": "image-left";
             "image-right": "image-right";
@@ -161,8 +161,8 @@ export declare const PptOutlineSchema: z.ZodArray<z.ZodObject<{
         background: z.ZodEnum<{
             accent: "accent";
             image: "image";
-            light: "light";
             dark: "dark";
+            light: "light";
         }>;
         accent: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
         title_font: z.ZodPipe<z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>, z.ZodString>;
