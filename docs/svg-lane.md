@@ -1,6 +1,6 @@
 # SVG 车道：矢量稿直接变成原生 PPTX
 
-`ppt_create` 现在接受第三种输入来源：`svg_path`。它读一份受限的 SVG 文档，把里面的矢量图元**逐个翻译成 DrawingML**，再由共用写入器落成 `.pptx`。这条路不开浏览器、不跑回渲，和快车道一样是秒级的；区别是它带得动快车道的矩形排版带不动的东西：自由路径（`<path>`）、形状内渐变、虚线、箭头、多边形。
+`ppt_create` 接受 `svg_path` 作为 HTML 之外的设计源，逐个把支持的 SVG 图元翻译成原生 DrawingML；转换本身不依赖浏览器，交付前依然检查真实 PPTX 渲染。
 
 ## 1. 为什么加这条车道
 
@@ -11,7 +11,7 @@
 3. **1 px = 9525 EMU**，坐标、线宽、字号全部走同一套量化；
 4. **文本按字体度量反解框顶**：SVG 的 `y` 是基线，DrawingML 的 `a:off.y` 是框顶，中间差一个"首行基线偏移"。
 
-dsh-ppt 原有的两条车道各有边界：快车道按大纲确定性排版，形状只有矩形/圆角矩形/椭圆，颜色只有纯色；精修车道能从 HTML 量出任意盒模型，但 pptxgenjs 的公开 API 同样表达不了自由形状、形状内渐变、虚线与箭头。这条车道补的正是这一层——**矢量表达力**，同时保留"原生可编辑"这条底线。
+相比 HTML 盒模型，SVG 能提供自由形状、形状内渐变、虚线与箭头，同时保留原生编辑能力。
 
 ## 2. 调用序列
 
@@ -22,7 +22,7 @@ ppt_outline            → outline.json + design-plan.json（分配工件目录�
 ppt_create({ svg_path, outline_path, output_path })
 ```
 
-`html_path` 与 `svg_path` 互斥，两者都不给就走快车道。页数以 `outline.json` 为准：SVG 里的页数与大纲不一致会直接失败（`SVG_DECK_INVALID`）。
+`html_path` 与 `svg_path` 互斥，新建稿件必须给其中一个。页数以 `outline.json` 为准：SVG 里的页数与大纲不一致会直接失败（`SVG_DECK_INVALID`）。
 
 ## 3. 文件格式
 
@@ -151,5 +151,5 @@ ppt_create({ svg_path, outline_path, output_path })
 | 页面来源 | `svg_output/*.svg` 每页一份 | 单文档、`<g data-page>` 分页 |
 | 转换 | 直接生成整页 slide XML | 复用 pptxgenjs 造包，按 `objectName` 定位后替换 `<p:sp>` |
 | 文本度量 | 捆绑 `font_advances.json` + `font_metrics.json` | fontkit 读本机真实字体，缺失时退回估算 |
-| 图表/表格/公式 | 标记协议 + 原生部件注册表 | v1 不做（表格走快车道，图表仍是形状绘制） |
+| 图表/表格/公式 | 标记协议 + 原生部件注册表 | v1 不做（复杂表格可用 HTML 设计，SVG 图表仍是形状绘制） |
 | 模板/母版 | 完整四类模板工作区与往返编辑 | v1 不做，见 `docs/ppt-master-notes.md` 的后续清单 |

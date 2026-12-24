@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
 import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
@@ -56,6 +57,13 @@ describe('HTML browser preview and layout validation', () => {
     expect(evidence.mode).toBe('legacy')
     expect(evidence.checks).toContain('refactoring-ui-laws')
     expect(evidence.pages.every((page: Record<string, unknown>) => !('sample' in page))).toBe(true)
+  })
+
+  it('automatically loads the adjacent Art Direction when no explicit path was supplied', async () => {
+    const plan = join(workspace.root, dirname(outlinePath), 'design-plan.json')
+    await writeFile(plan, '{}')
+    await expect(createHtmlDeck(browser, owner, workspace.root, outlinePath, deckHtml()))
+      .rejects.toMatchObject({ code: 'PPT_ART_DIRECTION_INVALID' })
   })
 
   it('replaces deck.html on a repeated call instead of refusing', async () => {

@@ -1,21 +1,22 @@
-import { access, readFile, rm } from 'node:fs/promises'
+import { open, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from './index.ts'
 import { atomicWriteFile } from './atomic.ts'
 import { PptError } from './errors.ts'
+import { visibleToolNames } from './tool-surface.ts'
 import { buildFontCatalog, discoverRegisteredFonts, installedFontsAsDiscovered, registeredFont } from './fonts.ts'
 import { findMotif, renderMotif } from './motifs.ts'
 import { installFontFile, listInstalledFonts, type InstalledFontFace } from './font-files.ts'
-import { createHtmlDeck } from './html.ts'
+import { createHtmlDeck, PPT_HTML_MAX_BYTES } from './html.ts'
 import { describeImageSearchDegradation } from './image-search.ts'
 import { validatePptOutline, writePptOutline, SLIDE_LAYOUTS, SLIDE_TYPES } from './outline.ts'
 import { deckPageCount, splicePptxPages, type PptxPatchReport } from './patch.ts'
 import { planSlideAnimations, TEXT_ANIMATION_DIRECTIONS, TEXT_ANIMATION_EFFECTS, TEXT_ANIMATION_STARTS, type AnimationPlan, type SlideAnimationPlanEntry, type TextAnimation } from './animation.ts'
 import { SLIDE_TRANSITION_DIRECTIONS, SLIDE_TRANSITION_SPEEDS, SLIDE_TRANSITION_TYPES, type SlideTransition, type SlideTransitionPlan } from './transitions.ts'
 import { resolveWorkspacePath, workspaceRelative } from './paths.ts'
-import { createPptx, createPptxFromOutline, inspectPptxPackage } from './pptx.ts'
+import { createPptx, inspectPptxPackage } from './pptx.ts'
 import { createPptxFromSvg, type SvgLaneSummary } from './svg-lane.ts'
 import { applyVisualReview, type PptQualityReport } from './quality.ts'
 import { PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES, PPT_TOOL_NAMES } from './schemas.ts'
@@ -1099,12 +1100,13 @@ async function inferDesignPlanPath(workspace: string, outlinePath: string): Prom
 function htmlTool(ctx: Context) {
   return defineTool({
     name: 'html_create',
-    description: 'Design lane only: validate constrained static 1280x720 slide HTML, atomically save deck.html, and render one PNG preview per page. Skip it when you want a deck straight from outline.json.',
+    description: 'Validate authored slide HTML, save deck.html, and render one preview per slide. For long decks, write a draft HTML file in the artifact directory and pass draft_path instead of sending the whole document inline.',
     parameters: {
       outline_path: { type: 'string', required: true, description: 'Workspace-relative outline.json path returned by ppt_outline.' },
       design_plan_path: { type: 'string', description: 'Workspace-relative design-plan.json path returned by ppt_outline. Optional: when omitted, the design-plan.json sitting next to outline_path is picked up automatically.' },
       strict_design: { type: 'boolean', description: 'Promote deterministic design warnings — Art Direction heuristics and Refactoring UI law findings (RUI_*) — to blocking HTML validation errors.' },
-      html: { type: 'string', required: true, description: 'Complete static HTML document with .ppt-slide pages and convertible data-ppt leaves.' },
+      html: { type: 'string', description: 'Complete static HTML document with .ppt-slide pages and convertible data-ppt leaves. Mutually exclusive with draft_path.' },
+      draft_path: { type: 'string', description: 'Path to an authored draft HTML file in the same artifact directory as outline.json. Mutually exclusive with html.' },
     },
     output: {
       schema: HTML_OUTPUT,
@@ -1112,8 +1114,34 @@ function htmlTool(ctx: Context) {
     },
     async execute(args, exec) {
       const { owner, workspace } = browserExecution(exec)
+      if ((args.html === undefined) === (args.draft_path === undefined)) {
+        throw new PptError('HTML_CREATE_INPUT_INVALID', 'pass exactly one of html or draft_path')
+      }
+      let html = args.html
+      if (args.draft_path !== undefined) {
+        const outline = await resolveWorkspacePath(workspace, args.outline_path, { mustExist: true, kind: 'file' })
+        const draft = await resolveWorkspacePath(workspace, args.draft_path, { mustExist: true, kind: 'file' })
+        if (dirname(draft) !== dirname(outline) || !/\.html?$/iu.test(draft)) {
+          throw new PptError('HTML_CREATE_INPUT_INVALID', 'draft_path must be an HTML file next to outline.json')
+        }
+        const file = await open(draft, 'r')
+        try {
+          if ((await file.stat()).size > PPT_HTML_MAX_BYTES) throw new PptError('PPT_RESOURCE_LIMIT', 'HTML source exceeds 5 MiB')
+          const buffer = Buffer.alloc(PPT_HTML_MAX_BYTES + 1)
+          let filled = 0
+          while (filled < buffer.length) {
+            const { bytesRead } = await file.read(buffer, filled, buffer.length - filled, null)
+            if (bytesRead === 0) break
+            filled += bytesRead
+          }
+          if (filled > PPT_HTML_MAX_BYTES) throw new PptError('PPT_RESOURCE_LIMIT', 'HTML source exceeds 5 MiB')
+          html = buffer.toString('utf8', 0, filled)
+        } finally {
+          await file.close()
+        }
+      }
       return createHtmlDeck(
-        ctx.pptRuntime.browser, owner, workspace, args.outline_path, args.html, exec.signal, args.design_plan_path,
+        ctx.pptRuntime.browser, owner, workspace, args.outline_path, html!, exec.signal, args.design_plan_path,
         args.strict_design === true, ctx.pptRuntime.options.fontDirs,
       )
     },
@@ -1280,9 +1308,9 @@ function pptxTool(ctx: Context) {
   }
   return defineTool({
     name: 'ppt_create',
-    description: 'Build an editable PPTX. Pass html_path to convert a validated HTML deck, svg_path to convert a constrained SVG deck into native vector shapes, or omit both to lay the deck out directly from outline.json — the fast lane: no HTML authoring, no browser render. OOXML is validated before the file is committed either way.',
+    description: 'Build editable PPTX from validated HTML (default workflow) or authored SVG, not from the outline alone. Finalizing visual review needs no design source.',
     parameters: {
-      html_path: { type: 'string', description: 'Workspace-relative deck.html path returned by html_create. Omit to use the fast lane, which lays out the pages deterministically from outline.json (and design-plan.json) instead.' },
+      html_path: { type: 'string', description: 'Workspace-relative deck.html returned by html_create. Mutually exclusive with svg_path.' },
       svg_path: { type: 'string', description: 'Workspace-relative deck.svg path authored in the SVG lane: one 1280x720 document whose pages are <g data-page="N"> groups. Freeform paths, gradients, dashes and arrowheads become native DrawingML. Mutually exclusive with html_path; page count must match the outline.' },
       outline_path: { type: 'string', required: true, description: 'Workspace-relative outline.json path returned by ppt_outline.' },
       output_path: { type: 'string', required: true, description: 'New workspace-relative .pptx path in the same artifact directory.' },
@@ -1306,6 +1334,9 @@ function pptxTool(ctx: Context) {
       if (args.html_path !== undefined && args.svg_path !== undefined) {
         throw new PptError('PPT_CREATE_INPUT_INVALID', 'html_path and svg_path are mutually exclusive; pass one authoring source')
       }
+      if (args.finalize_visual_review !== true && args.html_path === undefined && args.svg_path === undefined) {
+        throw new PptError('PPT_CREATE_INPUT_INVALID', 'pass html_path from html_create or an authored svg_path; outline_path alone is a content plan')
+      }
       const normalizedOutput = workspaceRelative(workspace, await resolveWorkspacePath(workspace, args.output_path, {
         ...(args.finalize_visual_review === true ? { mustExist: true as const, kind: 'file' as const } : {}),
       }))
@@ -1318,7 +1349,7 @@ function pptxTool(ctx: Context) {
           ...(args.svg_path === undefined ? [] : [resolveWorkspacePath(workspace, args.svg_path, { mustExist: true, kind: 'file' })]),
           resolveWorkspacePath(workspace, args.outline_path, { mustExist: true, kind: 'file' }),
         ])
-        const report = await applyVisualReview(workspace, reportPath, visualReviewPath)
+        const report = await applyVisualReview(workspace, reportPath, visualReviewPath, normalizedOutput)
         const conversion = report.conversion ?? {}
         return result(report, reportPath, visualReviewPath, conversion, motion.summary)
       }
@@ -1340,24 +1371,8 @@ function pptxTool(ctx: Context) {
         )
         return result(report, reportPath, visualReviewPath, report.conversion ?? {}, motion.summary, conversion.svg)
       }
-      if (args.html_path === undefined) {
-        // Fast lane: outline -> PPTX in one call. The report records the two
-        // layers that need no browser and no renderer, so `overall_status` stays
-        // `unverified` until someone actually asks for `ppt_image`.
-        const conversion = await createPptxFromOutline(
-          workspace, args.outline_path, normalizedOutput, exec.signal, motion.transitions, motion.animations,
-        )
-        const report = await ctx.pptRuntime.quality.evaluateStructural(
-          workspace, conversion.pptx_path, reportPath, visualReviewPath, conversion.page_count,
-          await ctx.pptRuntime.canReviewImages(exec.agent), {
-            page_count: conversion.page_count, native_element_count: conversion.native_element_count,
-            rasterized_elements: conversion.rasterized_elements, source: 'outline-fast-lane',
-          }, exec.signal,
-        )
-        return result(report, reportPath, visualReviewPath, report.conversion ?? {}, motion.summary)
-      }
       const conversion = await createPptx(
-        ctx.pptRuntime.browser, owner, workspace, args.html_path, args.outline_path, normalizedOutput,
+        ctx.pptRuntime.browser, owner, workspace, args.html_path!, args.outline_path, normalizedOutput,
         args.fallback_mode, exec.signal, motion.transitions, motion.animations,
       )
       const htmlPreviews = Array.from({ length: conversion.page_count }, (_, index) => join(artifact, 'preview', `page-${String(index + 1).padStart(3, '0')}.png`))
@@ -1390,7 +1405,7 @@ function pptImageTool(ctx: Context) {
       },
       refresh_quality: {
         type: 'boolean',
-        description: 'If this artifact already has report.json and HTML previews, rerun the machine quality layers from the rendered pages.',
+        description: 'If this artifact already has report.json, rerun the machine quality layers from the rendered pages. HTML comparisons are included only when previews are available.',
       },
     },
     output: {
@@ -1444,7 +1459,7 @@ const PPTX_UPDATE_OUTPUT = {
       },
     },
     patch_report_path: { type: 'string', required: true },
-    report_status: { type: 'string', required: true, description: 'stale when the quality report still describes the previous bytes, recomputed after a full rebuild.' },
+    report_status: { type: 'string', required: true, description: 'recomputed: the structural report describes the revised PPTX; rendering and visual review need to be refreshed.' },
     warnings: { type: 'array', required: true, items: { type: 'string' } },
   },
   additionalProperties: false,
@@ -1462,7 +1477,7 @@ const PPTX_UPDATE_OUTPUT = {
 function pptUpdateTool(ctx: Context) {
   return defineTool({
     name: 'ppt_update',
-    description: 'Revise only the pages that changed in an existing editable PPTX. Edit the page(s) in outline.json first (or in deck.svg for the SVG lane), then call this with the affected page numbers: the plugin re-lays out those pages and splices their OOXML into the current file, so every other page keeps its exact bytes, including edits made outside this plugin. Use it for copy fixes, metric refreshes and single-page redesigns instead of re-running ppt_outline and ppt_create. Pages cannot be added, removed or reordered here: when the outline no longer matches the deck\'s page count the whole deck is rebuilt and the result says mode=full.',
+    description: 'Revise selected pages from the revised HTML or SVG design source. Synchronize outline.json for content and notes, and edit the original design source for appearance changes. Unchanged slide parts are preserved in patch mode; a page count change can require a full rebuild.',
     parameters: {
       pptx_path: {
         type: 'string', required: true,
@@ -1480,14 +1495,9 @@ function pptUpdateTool(ctx: Context) {
         type: 'string',
         description: 'Optional workspace-relative .pptx path in the same artifact directory. Defaults to rewriting pptx_path in place.',
       },
-      source: {
-        type: 'string', enum: ['outline', 'svg'],
-        description: 'Which authoring source the pages come from. Defaults to outline (fast lane).',
-      },
-      svg_path: {
-        type: 'string',
-        description: 'Workspace-relative deck.svg, required when source=svg and rejected otherwise.',
-      },
+      html_path: { type: 'string', description: 'Revised deck.html returned by html_create. Mutually exclusive with svg_path.' },
+      svg_path: { type: 'string', description: 'Revised deck.svg. Mutually exclusive with html_path.' },
+      source: { type: 'string', enum: ['html', 'svg'], description: 'Optional source type; must match the supplied design file.' },
       effects: MOTION_EFFECTS_PARAM,
     },
     output: {
@@ -1495,12 +1505,16 @@ function pptUpdateTool(ctx: Context) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
-      const { workspace } = browserExecution(exec)
+      const { owner, workspace } = browserExecution(exec)
       const motion = buildMotionPlans(args.effects)
-      const source = args.source ?? 'outline'
       if (args.pages.length === 0) throw new PptError('PPT_UPDATE_INPUT_INVALID', 'pages must name at least one page to update')
-      if (source === 'svg' && args.svg_path === undefined) throw new PptError('PPT_UPDATE_INPUT_INVALID', 'source=svg requires svg_path')
-      if (source === 'outline' && args.svg_path !== undefined) throw new PptError('PPT_UPDATE_INPUT_INVALID', 'svg_path is only valid with source=svg')
+      if ((args.html_path === undefined) === (args.svg_path === undefined)) {
+        throw new PptError('PPT_UPDATE_INPUT_INVALID', 'pass exactly one revised design source: html_path from html_create or svg_path')
+      }
+      const source = args.svg_path === undefined ? 'html' : 'svg'
+      if (args.source !== undefined && args.source !== source) {
+        throw new PptError('PPT_UPDATE_INPUT_INVALID', 'source must match the supplied HTML or SVG design file')
+      }
 
       const deckPath = await resolveWorkspacePath(workspace, args.pptx_path, { mustExist: true, kind: 'file' })
       const outlinePath = await resolveWorkspacePath(workspace, args.outline_path, { mustExist: true, kind: 'file' })
@@ -1514,6 +1528,9 @@ function pptUpdateTool(ctx: Context) {
       }
 
       const outline = validatePptOutline(JSON.parse(await readFile(outlinePath, 'utf8')))
+      if (args.pages.some(page => !Number.isInteger(page) || page < 1 || page > outline.length)) {
+        throw new PptError('PPT_UPDATE_INPUT_INVALID', 'pages must be within the revised outline')
+      }
       const reportPath = join(artifactRoot, 'report.json')
       const visualReviewPath = join(artifactRoot, 'visual-review.json')
       const patchReportPath = join(artifactRoot, 'deck-patch.json')
@@ -1529,8 +1546,9 @@ function pptUpdateTool(ctx: Context) {
             ...(motion.transitions === undefined ? {} : { transitions: motion.transitions }),
             ...(motion.animations === undefined ? {} : { animations: motion.animations }),
           })
-          : await createPptxFromOutline(
-            workspace, args.outline_path, workspaceRelative(workspace, temporary), exec.signal, motion.transitions, motion.animations,
+          : await createPptx(
+            ctx.pptRuntime.browser, owner, workspace, args.html_path!, args.outline_path,
+            workspaceRelative(workspace, temporary), 'reject', exec.signal, motion.transitions, motion.animations,
           )
         const referenceBytes = new Uint8Array(await readFile(temporary))
         const targetBytes = new Uint8Array(await readFile(deckPath))
@@ -1562,28 +1580,15 @@ function pptUpdateTool(ctx: Context) {
         // Overwriting is the point: a revision replaces the deck it revises.
         await atomicWriteFile(outputPath, bytes, { signal: exec.signal, overwrite: true })
 
-        // A fast-lane relayout of a page that was authored in HTML looks like a
-        // different design system. Say it instead of letting the caller find out.
-        if (mode === 'patch' && source === 'outline'
-          && await access(join(artifactRoot, 'deck.html')).then(() => true, () => false)) {
-          warnings.push('this artifact directory also contains deck.html: the patched pages were re-laid out by the fast lane and can differ from the HTML-lane pages')
-        }
-
-        let reportStatus: 'stale' | 'recomputed' = 'stale'
-        if (mode === 'full') {
-          await ctx.pptRuntime.quality.evaluateStructural(
-            workspace, workspaceRelative(workspace, outputPath), reportPath, visualReviewPath, outline.length,
-            await ctx.pptRuntime.canReviewImages(exec.agent), {
-              page_count: outline.length,
-              native_element_count: reference.native_element_count,
-              rasterized_elements: reference.rasterized_elements,
-              source: source === 'svg' ? 'svg-lane' : 'outline-fast-lane',
-            }, exec.signal,
-          )
-          reportStatus = 'recomputed'
-        } else if (await access(reportPath).then(() => true, () => false)) {
-          warnings.push('report.json still describes the previous bytes; run ppt_image to refresh the render and visual layers')
-        }
+        await ctx.pptRuntime.quality.evaluateStructural(
+          workspace, workspaceRelative(workspace, outputPath), reportPath, visualReviewPath, outline.length,
+          await ctx.pptRuntime.canReviewImages(exec.agent), {
+            page_count: outline.length, source: source === 'svg' ? 'svg-lane' : 'html',
+            ...(mode === 'full' ? {
+              native_element_count: reference.native_element_count, rasterized_elements: reference.rasterized_elements,
+            } : {}),
+          }, exec.signal,
+        )
 
         const updatedPages = patch?.updated_pages ?? Array.from({ length: outline.length }, (_, index) => index + 1)
         const unchangedPages = patch?.unchanged_pages ?? []
@@ -1591,7 +1596,7 @@ function pptUpdateTool(ctx: Context) {
         await atomicWriteFile(patchReportPath, JSON.stringify({
           schema_version: 1,
           updated_at: new Date().toISOString(),
-          source: source === 'svg' ? 'svg-lane' : 'outline-fast-lane',
+          source: source === 'svg' ? 'svg-lane' : 'html',
           mode,
           page_count: outline.length,
           updated_pages: updatedPages,
@@ -1610,7 +1615,7 @@ function pptUpdateTool(ctx: Context) {
           unchanged_pages: unchangedPages,
           media,
           patch_report_path: workspaceRelative(workspace, patchReportPath),
-          report_status: reportStatus,
+          report_status: 'recomputed',
           warnings,
         }
       } finally {
@@ -1713,8 +1718,7 @@ export function apply(ctx: Context): void {
   // into the view rather than registered, `tools.register()` refuses the name,
   // and `tools.restrict()` throws when a deny list names it. Passing it through
   // would turn a documented host mode into a mount-time failure.
-  const inheritedUnexpected = ctx.tools.schemas()
-    .map(item => item.name)
+  const inheritedUnexpected = visibleToolNames(ctx)
     .filter(toolName => !allow.has(toolName) && toolName !== RESERVED_PTC_TRANSPORT)
   if (inheritedUnexpected.length > 0) ctx.tools.restrict({ deny: inheritedUnexpected })
 
@@ -1736,12 +1740,12 @@ export function apply(ctx: Context): void {
     browser_visit: 'Visit a public HTTP(S) page or a plugin-generated local HTML preview.',
     html_create: 'Validate and save a constrained 1280x720 HTML slide deck and generate page previews.',
     image_search: 'Search Openverse with automatic Wikimedia Commons fallback, without user credentials.',
-    ppt_create: 'Convert a validated HTML deck to editable PPTX and run structural and render quality gates.',
+    ppt_create: 'Convert a validated HTML or authored SVG deck to editable PPTX and report quality status.',
     ppt_fonts: 'Inspect installed fonts in the plugin approved registry and get deterministic platform recommendations.',
     ppt_image: 'Render or capture a real PPTX to normalized per-slide PNGs and contact sheets using an internal platform adapter.',
     ppt_outline: 'Validate and atomically save the strict JSON PPT outline authored by the current agent.',
     ppt_themes: 'List the built-in deck themes and read one palette and rhythm before the Art Direction pass.',
-    ppt_update: 'Replace only the named pages of an existing deck from the edited outline or SVG, keeping every other page byte-identical.',
+    ppt_update: 'Replace only the named pages of an existing deck from the revised HTML or SVG design source, keeping unmodified slide parts byte-identical.',
     python: 'Run bounded non-interactive Python for data analysis, charts, and image processing.',
   }
   for (const tool of browserTools(ctx)) ctx.tools.register(tool)
@@ -1789,7 +1793,7 @@ export function apply(ctx: Context): void {
         warn(ctx, 'PPT preset tools require a scoped DSH context; the tool-surface audit was skipped')
         return
       }
-      const visible = ctx.tools.schemas(scope).map(item => item.name).sort()
+      const visible = visibleToolNames(ctx, scope).sort()
       // The reserved PTC transport is part of the host's presentation, not a
       // registration from another plugin, so it is not a divergence to report.
       const unexpected = visible.filter(toolName => !allow.has(toolName) && toolName !== RESERVED_PTC_TRANSPORT)

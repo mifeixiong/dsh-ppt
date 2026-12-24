@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { copyFile, readFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import type { SandboxProvider } from '@deepseek-ai/dsh-sandbox'
@@ -32,6 +33,7 @@ export interface PptQualityReport {
   machine_owned: true
   generated_at: string
   pptx_path: string
+  pptx_sha256?: string
   structural_status: QualityLayerStatus
   render_status: QualityLayerStatus
   automatic_visual_status: QualityLayerStatus
@@ -350,13 +352,15 @@ export class QualityRuntime {
     const expectedPages = pptxPageCount(new Uint8Array(await readFile(pptxPath)))
     const previewPaths = Array.from({ length: expectedPages }, (_, index) =>
       workspaceRelative(workspace, join(artifactRoot, 'preview', `page-${String(index + 1).padStart(3, '0')}.png`)))
-    // A deck built by the fast lane has no HTML previews at all. That is not an
+    // An authored SVG deck has no HTML previews. That is not an
     // error: the report simply keeps the HTML-comparison half of the automatic
     // visual layer out of scope instead of failing the refresh.
     const htmlPreviews: string[] = []
     try {
-      await Promise.all(previewPaths.map(path => resolveWorkspacePath(workspace, path, { mustExist: true, kind: 'file' })))
-      htmlPreviews.push(...previewPaths)
+      if (existing.conversion?.source !== 'svg-lane') {
+        await Promise.all(previewPaths.map(path => resolveWorkspacePath(workspace, path, { mustExist: true, kind: 'file' })))
+        htmlPreviews.push(...previewPaths)
+      }
     } catch {
       htmlPreviews.length = 0
     }
@@ -394,7 +398,7 @@ export class QualityRuntime {
     }
     let htmlDesignValidation: { checks?: string[]; pages?: Array<Record<string, unknown>>; findings?: DesignFinding[] } = {}
     try {
-      htmlDesignValidation = JSON.parse(await readFile(join(artifactRoot, 'design-validation.json'), 'utf8')) as typeof htmlDesignValidation
+      if (conversion?.source !== 'svg-lane') htmlDesignValidation = JSON.parse(await readFile(join(artifactRoot, 'design-validation.json'), 'utf8')) as typeof htmlDesignValidation
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
@@ -429,6 +433,7 @@ export class QualityRuntime {
     }
     try {
       const bytes = new Uint8Array(await readFile(pptxPath))
+      report.pptx_sha256 = createHash('sha256').update(bytes).digest('hex')
       report.layers.structural.findings = [
         ...structuralFindings(bytes, expectedPages),
         ...await imageQualityFindings(bytes, expectedPages, signal),
@@ -524,9 +529,9 @@ export class QualityRuntime {
   }
 
   /**
-   * Structural-only pass for the fast lane.
+   * Structural report for SVG conversion or when a revised deck still needs rendering.
    *
-   * The fast lane has no HTML previews to compare against and does not ask for
+   * SVG has no HTML previews to compare against and this pass does not ask for
    * a PPTX render, so the two layers that *can* run without either — package
    * structure and image quality — are the two it runs. Everything else is
    * recorded as `not_performed`, which keeps the report honest: `overall_status`
@@ -584,6 +589,7 @@ export class QualityRuntime {
     }
     try {
       const bytes = new Uint8Array(await readFile(pptxPath))
+      report.pptx_sha256 = createHash('sha256').update(bytes).digest('hex')
       report.layers.structural.findings = [
         ...structuralFindings(bytes, expectedPages),
         ...await imageQualityFindings(bytes, expectedPages, signal),
@@ -599,15 +605,25 @@ export class QualityRuntime {
   }
 }
 
-export async function applyVisualReview(workspace: string, reportPathInput: string, reviewPathInput: string): Promise<PptQualityReport> {
+export async function applyVisualReview(workspace: string, reportPathInput: string, reviewPathInput: string, pptxPathInput?: string): Promise<PptQualityReport> {
   const reportPath = await resolveWorkspacePath(workspace, reportPathInput, { mustExist: true, kind: 'file' })
   const reviewPath = await resolveWorkspacePath(workspace, reviewPathInput, { mustExist: true, kind: 'file' })
   const report = JSON.parse(await readFile(reportPath, 'utf8')) as PptQualityReport
+  if (pptxPathInput !== undefined && workspaceRelative(workspace, await resolveWorkspacePath(workspace, pptxPathInput)) !== report.pptx_path) {
+    throw new PptError('PPT_QUALITY_FAILED', 'quality report is for a different PPTX; refresh the requested deck first')
+  }
+  const pptxPath = await resolveWorkspacePath(workspace, report.pptx_path, { mustExist: true, kind: 'file' })
+  if (report.pptx_sha256 !== createHash('sha256').update(await readFile(pptxPath)).digest('hex')) {
+    throw new PptError('PPT_QUALITY_FAILED', 'quality report does not match the current PPTX bytes; run ppt_image with refresh_quality=true')
+  }
   const parsed = visualReviewSchema.safeParse(JSON.parse(await readFile(reviewPath, 'utf8')))
   if (!parsed.success) throw new PptError('PPT_QUALITY_FAILED', 'visual-review.json does not match the required schema', { details: parsed.error.flatten() })
   const review: VisualReviewDocument = parsed.data
   if (review.version !== 1 || !['passed', 'failed', 'not_available'].includes(review.status)) {
     throw new PptError('PPT_QUALITY_FAILED', 'visual-review.json has not been completed with a valid status')
+  }
+  if (review.status === 'passed' && report.render_status !== 'passed') {
+    throw new PptError('PPT_QUALITY_FAILED', 'a passed visual review requires a render of the current PPTX')
   }
   if (review.status === 'passed' && review.reviewed_assets.length === 0) {
     throw new PptError('PPT_QUALITY_FAILED', 'a passed visual review must record reviewed asset paths')

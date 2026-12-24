@@ -40,7 +40,7 @@
 
 **DSH PPT 让 PPT 制作回归内容本身：**
 
-- ⚡ **两步出稿的快车道**：默认路线是 `ppt_outline` → `ppt_create`——大纲定内容与 Art Direction，插件按 `style.layout` 与主题配色确定性排版，不写 HTML、不开浏览器、不跑回渲，十页稿几百毫秒落盘。要手工版式时再切到精修车道（`html_create` + HTML 设计稿），需要自由矢量图形时走 SVG 车道（`ppt_create` 带 `svg_path`），三条车道共用同一个 PPTX 写入器与 OOXML 校验。
+- **默认完整制作流程**：`ppt_outline` 定内容和视觉方向，`html_create` 验证逐页设计稿，`ppt_create` 转成可编辑 PPTX，再审看成品。自由路径、形状内渐变和箭头可用 SVG 设计稿。
 - 🧩 **SVG 车道：矢量稿直接变原生形状**：给 `ppt_create` 一份受限 SVG（`<path>`/`<polygon>`/`<rect rx>`/渐变/虚线/箭头/文本/图片），它把每个图元翻译成 DrawingML——自由路径是 `custGeom`，渐变是形状内 `gradFill`，箭头是 `headEnd/tailEnd`，文本按字体度量反解基线。不开浏览器、不栅格化，图元在 PowerPoint 里仍是可改的对象。格式、契约与边界见 [SVG 车道](docs/svg-lane.md)。
 - 📝 **真正原生可编辑**：生成的不是整页死图，而是标准的 `.pptx` 文件。文字、图形、图表均可在 PowerPoint、Keynote 或 WPS 中随意二次修改与微调。
 - ✏️ **改稿只改当页**：`ppt_update(pages=[...])` 只重排你改过的那几页，把它们的 OOXML 拼回原文件——其余页字节不动，包括你在 PowerPoint 里手改过的页。证据落在 `deck-patch.json`（逐页改前/改后哈希、媒体增删）。页数增减才退回整份重建，并在结果里标 `mode=full`。
@@ -91,10 +91,11 @@ dsh --profile web
 dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与规划汇报"
 ```
 
-#### 生成路径：先快后精
-- **默认快车道**：`ppt_outline` 落 `outline.json`（含 `design-plan.json`）→ `ppt_create` 只传 `outline_path` 与 `output_path`，直接得到 `deck.pptx`。不产生 `deck.html`，也不需要浏览器。
-- **精修车道**：需要非模板化版式或严格复刻品牌规范时，再写 HTML 走 `html_create` → `ppt_create(html_path, ...)`，`RUI_*` 告警在转 PPTX 前清掉。
-- **质检闭环按需**：`ppt_image` → `read_image` → `visual-review.json` → `ppt_create(finalize_visual_review=true)` 只在要求验证时执行；快车道的 `report.json` 会把未执行的一层如实标成 `not_performed`，`overall_status` 停在 `unverified`。
+#### 生成路径：先设计，再出稿
+
+- **HTML（默认）**：`ppt_outline` → 制作 HTML → `html_create` → `ppt_create(html_path, ...)`。长稿可先写 HTML 草稿文件，再传 `draft_path`。先检查预览与 `ART_*` / `RUI_*` 提示。
+- **SVG（矢量）**：`ppt_outline` → 制作受限 SVG → `ppt_create(svg_path, ...)`。出稿必须传入一种设计源，只有大纲不会生成 PPTX。
+- **成品审稿（默认工作流）**：核对真实 PPTX 回渲，必要时调用 `ppt_image(refresh_quality=true)`，查看联系表和逐页图并修订后，再记录 `visual-review.json` 和 finalize。缺少回渲或审稿证据时，以 `report.json` 的实际状态为准。
 
 ## 依赖与环境要求
 
@@ -382,15 +383,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ## SVG 车道：矢量稿直接变原生形状
 
-三条车道按"页面从哪来"区分：
-
-| | 快车道（默认） | 精修车道（HTML） | SVG 车道（矢量） |
-| :--- | :--- | :--- | :--- |
-| 调用 | `ppt_outline` → `ppt_create` | `ppt_outline` → `html_create` → `ppt_create` | `ppt_outline` → 写 `deck.svg` → `ppt_create({svg_path})` |
-| 页面来源 | 插件按 `style.layout` 确定性排版 | 模型写 1280×720 静态 HTML，浏览器量盒模型 | 模型写受限 SVG，静态解析成 DrawingML |
-| 形状能力 | 矩形 / 圆角矩形 / 椭圆 / 纯色 | 盒模型、纯色、原生渐变底 | 自由路径、多边形、形状内渐变、虚线、箭头、精确文字定位 |
-| 依赖 | 无浏览器、无回渲 | 浏览器内核 | 无浏览器、无回渲 |
-| 适合 | 绝大多数汇报稿 | 非模板化版式、严格品牌规范 | 示意图、流程图、数据图形、海报化构图 |
+两种设计源共用可编辑 PPTX 写入器与 OOXML 校验：HTML 用于常规汇报和定制版式，SVG 用于自由路径、形状内渐变、虚线和箭头。
 
 `deck.svg` 的最小形态：
 
@@ -418,7 +411,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 现在改稿走一条独立路径：
 
 ```
-编辑 outline.json 的第 3 页  →  ppt_update(pages=[3])
+同步 outline.json 和原设计稿第 3 页 → 验证设计稿 → ppt_update(pages=[3], html_path=...) 或传 svg_path
 ```
 
 `ppt_update` 用**同一个确定性写入器**按改后的内容重排这几页，只把这些页的 OOXML 拼回现有文件：
@@ -436,8 +429,8 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 三条边界：
 
 1. **页数不能就地增减**：outline 页数与稿件不一致时整份重建，结果标 `mode=full` 并在 `warnings` 里说明（插入/删除页属于重排，不是改稿）。
-2. **HTML 精修车道**的页被快车道重排后会与相邻页风格不一致：`deck.html` 存在时会给出警告，要么整份 `ppt_create`，要么接受重排。
-3. `report.json` 不会被悄悄改写：改稿后它仍描述旧字节，结果里 `report_status=stale` 并提示需要渲染证据时重跑 `ppt_image`。
+2. **修订沿用原设计源**：HTML 修改后重新调用 `html_create` 更新预览；SVG 修改后传入 `svg_path`。仅保留旧大纲的历史稿需先补做设计源。
+3. 修订后 `report.json` 重算结构层并绑定新稿；需要重新回渲和审稿，旧报告或旧预览不能给新稿定稿。
 
 ## Office 文档车道：和 PPT 一起交付附件
 
@@ -499,7 +492,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 - 🔍 **搜图 agent**：只往候选池写图片候选，不碰工件目录。搜索与落盘是两件事，冻结素材是主 agent 的活。
 - 📚 **材料 agent**：只写带来源的研究笔记与结构化数据点。
 - 🧭 **框架 agent**：只产出大纲与 Art Direction 载荷，不生成任何成品文件。
-- 🎯 **主 agent**：独占 `ppt_outline` / `html_create` / `ppt_create` / `ppt_image`。默认按 `outline → pptx`（快车道）交付；需要定制版式时走 `outline → html → pptx`，需要验证时再补 `回渲 → 逐页审稿 → finalize`。
+- 🎯 **主 agent**：统一管理大纲、素材和设计稿，完成出稿与成品审稿；其他角色可以并行整理资料和素材。
 
 角色输入输出、写入边界（谁写 `outline.json`、谁写 `deck.html`、谁只产出候选清单）、依赖顺序与失败降级路径（含「图源不可用 → 退回零外链纯矢量设计」的真实案例）见 **[多 Agent 协作流程](docs/agent-workflow.md)**。
 

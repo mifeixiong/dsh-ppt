@@ -53,6 +53,8 @@ function localReference(value: string): boolean {
   return value.split('/').every(segment => segment !== '..' && segment !== '.')
 }
 
+export const PPT_HTML_MAX_BYTES = 5 * 1024 * 1024
+
 export async function validateDeckHtmlSource(
   workspace: string,
   artifactRoot: string,
@@ -61,7 +63,7 @@ export async function validateDeckHtmlSource(
   designPlan?: ArtDirection,
   strictDesign = false,
 ): Promise<{ fonts: string[]; primaryFonts: string[]; unsupported: string[]; designFindings: DesignFinding[] }> {
-  if (Buffer.byteLength(html) > 5 * 1024 * 1024) throw new PptError('PPT_RESOURCE_LIMIT', 'HTML source exceeds 5 MiB')
+  if (Buffer.byteLength(html) > PPT_HTML_MAX_BYTES) throw new PptError('PPT_RESOURCE_LIMIT', 'HTML source exceeds 5 MiB')
   // Loaded on demand: the DOM implementation is a large module graph and this is
   // the only consumer, so the plugin entry must not pull it during host startup.
   const { Window } = await import('happy-dom')
@@ -199,10 +201,13 @@ export async function createHtmlDeck(
   const artifactRoot = dirname(outlinePath)
   const outline = validatePptOutline(JSON.parse(await readFile(outlinePath, 'utf8')))
   let designPlan: ArtDirection | undefined
-  if (designPlanPathInput !== undefined) {
-    const designPlanPath = await resolveWorkspacePath(workspace, designPlanPathInput, { mustExist: true, kind: 'file' })
-    if (dirname(designPlanPath) !== artifactRoot) throw new PptError('HTML_CREATE_INPUT_INVALID', 'design plan must be in the same artifact directory as outline.json')
-    designPlan = validateArtDirection(JSON.parse(await readFile(designPlanPath, 'utf8')), outline.length)
+  const planInput = designPlanPathInput ?? join(artifactRoot, 'design-plan.json')
+  const planPath = await resolveWorkspacePath(workspace, planInput)
+  if (dirname(planPath) !== artifactRoot) throw new PptError('HTML_CREATE_INPUT_INVALID', 'design plan must be in the same artifact directory as outline.json')
+  try {
+    designPlan = validateArtDirection(JSON.parse(await readFile(planPath, 'utf8')), outline.length)
+  } catch (error) {
+    if (designPlanPathInput !== undefined || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   if (outline.some(slide => slide.content.some(item => item.kind === 'chart' && item.data_ref === undefined && !slide.content.some(other => other.kind === 'data')))) {
     throw new PptError('HTML_CREATE_INPUT_INVALID', 'outline still contains a chart with explicitly pending data')

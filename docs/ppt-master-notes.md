@@ -73,8 +73,8 @@
 按"价值 / 成本"排序，都已在报告里留了实现草图：
 
 1. **`ppt_theme_from_pptx`**：读 `ppt/theme/theme1.xml` + `slideMaster` 的 `clrMap`，产出可直接当 `PptTheme` 用的品牌配方（含 `accent_inverted` 对比度校验）。这是"严格复刻客户模板"的第一块砖，成本低。
-2. **`ppt_template_import`**：把模板工作区 JSON 落成主题 + 版式约束（`layout` 的 slot/bounds 契约可直接映射到快车道的页面家族）。
+2. **`ppt_template_import`**：把模板工作区 JSON 落成主题 + 版式约束（`layout` 的 slot/bounds 契约可直接映射到HTML 设计稿的页面家族）。
 3. **`ppt_icons`**：内置图标包（目录即索引 + 关键词索引），SVG 车道已能原生承接，只差素材与检索工具。
 4. **`ppt_import_pages`**：PPTX → 可编辑页（只做文本 + rect + 图片三件），用于"在客户既有稿上改"的场景；成本最高。
-5. **原生图表**：快车道现在用形状画条形对比，改为 `pptx.addChart` 或注入 chart part，才能让"改数据"真的改图。
+5. **原生图表**：现有设计稿用形状画条形对比，改为 `pptx.addChart` 或注入 chart part，才能让"改数据"真的改图。
 6. **动效往返**：`ppt_read/write_motion`，把已有稿的转场与动画读出来再写回。

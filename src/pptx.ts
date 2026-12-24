@@ -9,8 +9,6 @@ import { PptError, throwIfAborted } from './errors.ts'
 import type { DeckIR, ElementIR, ElementStyleIR } from './ir.ts'
 import { pxToInches, pxToPoints, SLIDE_HEIGHT_IN, SLIDE_WIDTH_IN } from './ir.ts'
 import { validatePptOutline, type PptOutline } from './outline.ts'
-import { validateArtDirection } from './art-direction.ts'
-import { buildOutlineDeckIr } from './quick.ts'
 import { isLocalFilesystemPath, isPathInside, resolveWorkspacePath, workspaceRelative } from './paths.ts'
 import type { SessionOwner } from './session-resources.ts'
 import { validateDeckHtmlSource } from './html.ts'
@@ -329,13 +327,7 @@ export interface WriteDeckPptxOptions {
   subject?: string
 }
 
-/**
- * The single PPTX writer. Both entry points converge here: the HTML lane hands
- * over an IR measured from a rendered page, the outline lane a deterministic IR
- * built from the content model, and everything downstream — native shapes,
- * backgrounds, motion, OOXML validation, atomic commit — is identical. Keeping
- * one writer is what makes the fast lane skip *work*, not *guarantees*.
- */
+/** Both HTML and SVG share this writer, OOXML validation and atomic commit. */
 export async function writeDeckPptx(options: WriteDeckPptxOptions): Promise<PptCreateResult> {
   const { ir, outline, workspace, artifactRoot, outputPath, signal, transitions, animations, nativeShapes } = options
   const rasterized = options.rasterized ?? []
@@ -408,51 +400,4 @@ export async function writeDeckPptx(options: WriteDeckPptxOptions): Promise<PptC
   } finally {
     await rm(temporary, { force: true })
   }
-}
-
-/**
- * Fast lane: build the PPTX straight from `outline.json` (+ `design-plan.json`)
- * with no HTML authoring, no browser render and no preview pass.
- *
- * It shares every guarantee the HTML lane has after the IR exists — the same
- * writer, the same OOXML validation, the same atomic commit — and it drops the
- * two steps that only exist to feed the design loop: authoring the HTML and
- * measuring it in a browser.
- */
-export async function createPptxFromOutline(
-  workspace: string,
-  outlinePathInput: string,
-  outputPathInput: string,
-  signal?: AbortSignal,
-  transitions?: SlideTransitionPlan,
-  animations?: AnimationPlan,
-): Promise<PptCreateResult> {
-  throwIfAborted(signal, 'PPT_CREATE_ABORTED')
-  const [outlinePath, outputPath] = await Promise.all([
-    resolveWorkspacePath(workspace, outlinePathInput, { mustExist: true, kind: 'file' }),
-    resolveWorkspacePath(workspace, outputPathInput),
-  ])
-  const artifactRoot = dirname(outlinePath)
-  if (dirname(outputPath) !== artifactRoot) {
-    throw new PptError('PPT_CREATE_INPUT_INVALID', 'the outline and the PPTX output must share one artifact directory')
-  }
-  const outline = validatePptOutline(JSON.parse(await readFile(outlinePath, 'utf8')))
-  // A design plan written by `ppt_outline` sits next to the outline and is
-  // picked up automatically, exactly like the HTML lane does it. A malformed
-  // plan is an error, not something to silently fall back from.
-  let designPlan: ReturnType<typeof validateArtDirection> | undefined
-  try {
-    designPlan = validateArtDirection(JSON.parse(await readFile(join(artifactRoot, 'design-plan.json'), 'utf8')), outline.length)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  const ir = await buildOutlineDeckIr(outline, {
-    workspace, artifactRoot, ...(designPlan === undefined ? {} : { designPlan }),
-  })
-  return writeDeckPptx({
-    ir, outline, workspace, artifactRoot, outputPath, signal,
-    ...(transitions === undefined ? {} : { transitions }),
-    ...(animations === undefined ? {} : { animations }),
-    subject: 'Editable PPTX generated from the content outline',
-  })
 }

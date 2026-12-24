@@ -47,21 +47,5 @@ export interface WriteDeckPptxOptions {
     nativeShapes?: ReadonlyMap<number, readonly ShapeSpec[]>;
     subject?: string;
 }
-/**
- * The single PPTX writer. Both entry points converge here: the HTML lane hands
- * over an IR measured from a rendered page, the outline lane a deterministic IR
- * built from the content model, and everything downstream — native shapes,
- * backgrounds, motion, OOXML validation, atomic commit — is identical. Keeping
- * one writer is what makes the fast lane skip *work*, not *guarantees*.
- */
+/** Both HTML and SVG share this writer, OOXML validation and atomic commit. */
 export declare function writeDeckPptx(options: WriteDeckPptxOptions): Promise<PptCreateResult>;
-/**
- * Fast lane: build the PPTX straight from `outline.json` (+ `design-plan.json`)
- * with no HTML authoring, no browser render and no preview pass.
- *
- * It shares every guarantee the HTML lane has after the IR exists — the same
- * writer, the same OOXML validation, the same atomic commit — and it drops the
- * two steps that only exist to feed the design loop: authoring the HTML and
- * measuring it in a browser.
- */
-export declare function createPptxFromOutline(workspace: string, outlinePathInput: string, outputPathInput: string, signal?: AbortSignal, transitions?: SlideTransitionPlan, animations?: AnimationPlan): Promise<PptCreateResult>;

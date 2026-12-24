@@ -1,17 +1,17 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, appendFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { QualityRuntime, applyVisualReview } from '../../src/quality.ts'
 import { writePptOutline } from '../../src/outline.ts'
-import { createPptxFromOutline } from '../../src/pptx.ts'
+import { createPptxFromSvg } from '../../src/svg-lane.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 
 const DECK = [
   {
     page: 1, type: 'cover', title: 'Verifiable',
-    content: [{ kind: 'point', text: 'Fast lane decks still verify' }],
+    content: [{ kind: 'point', text: 'Authored SVG decks still verify' }],
     style: { layout: 'cover', background: 'dark', accent: '#2563EB', title_font: 'Liter', body_font: 'Liter', visual_direction: 'Cover' },
   },
   {
@@ -61,12 +61,12 @@ function fakeRenderer(root: string, workspaceRoot: string) {
   }
 }
 
-describe('fast lane: verification is opt-in, not blocked', () => {
+describe('SVG quality without HTML previews', () => {
   let workspace: TestWorkspace
   let resources: SessionResourceRegistry
 
   beforeEach(async () => {
-    workspace = await createTestWorkspace('dsh-ppt-quick-verify-')
+    workspace = await createTestWorkspace('dsh-ppt-svg-verify-')
     resources = new SessionResourceRegistry()
   })
 
@@ -75,20 +75,26 @@ describe('fast lane: verification is opt-in, not blocked', () => {
     await workspace.cleanup()
   })
 
-  it('refreshes a fast-lane report without HTML previews and can still reach verified', async () => {
+  it('refreshes an SVG report without HTML previews and can still reach verified', async () => {
     const outline = await writePptOutline(workspace.root, 'verifiable', DECK)
     const root = join(workspace.root, outline.artifact_dir)
-    const deck = await createPptxFromOutline(workspace.root, outline.outline_path, join(outline.artifact_dir, 'deck.pptx'))
+    const svg_path = join(outline.artifact_dir, 'deck.svg')
+    const groups = DECK.map(slide => `<g data-page="${slide.page}" data-background="#FFFFFF"><text x="72" y="120" font-family="Liter" font-size="44" fill="#111318">${slide.title}</text></g>`).join('')
+    await writeFile(join(workspace.root, svg_path), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">${groups}</svg>`)
+    const deck = await createPptxFromSvg({ workspace: workspace.root, svg_path, outline_path: outline.outline_path, output_path: join(outline.artifact_dir, 'deck.pptx') })
     const stub = fakeRenderer(root, workspace.root) as unknown as ConstructorParameters<typeof QualityRuntime>[5]
     const quality = new QualityRuntime(undefined, undefined, resources, {}, [], stub)
 
     const structural = await quality.evaluateStructural(
       workspace.root, deck.pptx_path, join(outline.artifact_dir, 'report.json'),
-      join(outline.artifact_dir, 'visual-review.json'), deck.page_count, true,
+      join(outline.artifact_dir, 'visual-review.json'), deck.page_count, true, { source: 'svg-lane' },
     )
     expect(structural.overall_status).toBe('unverified')
 
-    // The refresh must not fail on the missing page-for-page HTML previews.
+    await mkdir(join(root, 'preview'), { recursive: true })
+    await writeFile(join(root, 'preview', 'page-001.png'), 'old HTML mock')
+    await writeFile(join(root, 'preview', 'page-002.png'), 'old HTML mock')
+    await writeFile(join(root, 'design-validation.json'), 'not JSON')
     const refreshed = await quality.refresh({ agentId: 'verify-agent', sessionId: 'verify-session' }, workspace.root, deck.pptx_path, true)
     expect(refreshed?.render_status).toBe('passed')
     expect(refreshed?.automatic_visual_status).toBe('passed')
@@ -109,5 +115,8 @@ describe('fast lane: verification is opt-in, not blocked', () => {
     expect(final.overall_status).toBe('verified')
     const saved = JSON.parse(await readFile(join(root, 'report.json'), 'utf8')) as { overall_status: string }
     expect(saved.overall_status).toBe('verified')
+    await appendFile(join(workspace.root, deck.pptx_path), 'changed bytes')
+    await expect(applyVisualReview(workspace.root, join(root, 'report.json'), join(root, 'visual-review.json')))
+      .rejects.toMatchObject({ code: 'PPT_QUALITY_FAILED' })
   })
 })

@@ -40,7 +40,7 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 
 **DSH PPT brings presentation making back to what matters — your content:**
 
-- ⚡ **Two-call fast lane**: the default route is `ppt_outline` → `ppt_create` — the outline carries the content and the art direction, and the plugin lays the pages out deterministically from each slide's `style.layout` and the theme palette. No HTML authoring, no browser, no re-render, so a ten-page deck lands in a fraction of a second. Switch to the design lane (`html_create` plus a hand-authored HTML deck) when a page needs a bespoke layout, or to the SVG lane (`ppt_create` with `svg_path`) when a page needs free vector art; all three lanes share one PPTX writer and one OOXML validation pass.
+- **Full authoring workflow by default**: plan with `ppt_outline`, validate the slide design with `html_create`, export editable PowerPoint with `ppt_create`, and review the rendered deck. Use an authored SVG for freeform vector artwork.
 - ✏️ **Revise one page, not the file**: `ppt_update(pages=[...])` re-lays out only the pages you edited and splices their OOXML into the existing deck — every other page keeps its exact bytes, including edits you made in PowerPoint. `deck-patch.json` records per-page before/after hashes and the media deltas; a page-count change falls back to a full rebuild and reports `mode=full`.
 - 🧩 **SVG lane: vector art becomes native shapes**: hand `ppt_create` a constrained SVG (`<path>`, `<polygon>`, `<rect rx>`, gradients, dashes, arrowheads, text, images) and every leaf is translated into DrawingML — freeforms become `custGeom`, gradients become in-shape `gradFill`, arrowheads become `headEnd`/`tailEnd`, and text is placed from its authored baseline using real font metrics. No browser, no rasterising, and the result stays editable in PowerPoint. Format, contract and limits: [docs/svg-lane.md](docs/svg-lane.md) (Chinese).
 - 📝 **Truly Native & Editable**: Generates standard `.pptx` files rather than whole-page images. Texts, shapes, and charts can be freely edited and adjusted in Microsoft PowerPoint, Apple Keynote, or WPS.
@@ -90,10 +90,10 @@ Generate a full deck directly with a single command:
 dsh --profile headless "Create a 6-page AI project quarterly review and roadmap deck for management"
 ```
 
-#### Generation Path: Fast by Default, Precise on Request
-- **Fast lane (default)**: `ppt_outline` writes `outline.json` (plus `design-plan.json`) → `ppt_create` with only `outline_path` and `output_path` returns `deck.pptx`. No `deck.html`, no browser.
-- **Design lane**: when a page needs a non-template layout or a strict brand reproduction, author the HTML and go `html_create` → `ppt_create(html_path, ...)`, clearing `RUI_*` findings before conversion.
-- **Verification is opt-in**: `ppt_image` → `read_image` → `visual-review.json` → `ppt_create(finalize_visual_review=true)` runs only when verification is asked for; the fast lane's `report.json` records the layers it did not run as `not_performed` and keeps `overall_status` at `unverified`.
+#### Generation path: design, export, review
+- **Default (HTML):** use `ppt_outline`, author the slides, run `html_create`, and export with `ppt_create(html_path, ...)`. For long decks, pass a `draft_path` to validate an HTML draft written in the artifact directory.
+- **Vector design (SVG):** author a constrained SVG and pass `svg_path` instead. The outline alone is not a design source.
+- **Review:** inspect the rendered PowerPoint and its contact sheets before delivery. Use `ppt_image(refresh_quality=true)` when the conversion report has no final renders, record the visual review, and finalize. Report the actual verification status if rendering is unavailable.
 
 ## Dependencies and requirements
 
@@ -380,7 +380,7 @@ On embedding a font **inside the PPTX file itself**: PowerPoint's native font pa
 Revisions take a separate path now:
 
 ```
-edit page 3 in outline.json  ->  ppt_update(pages=[3])
+update outline and page 3 in the design source -> validate -> ppt_update(pages=[3], html_path=...) or pass svg_path
 ```
 
 `ppt_update` re-lays out exactly those pages with the **same deterministic writer** and splices their OOXML back into the existing file:
@@ -398,8 +398,8 @@ The result reports `mode` (`patch` / `full`), `updated_pages`, `unchanged_pages`
 Three boundaries:
 
 1. **Page counts cannot change in place.** When the outline and the deck disagree, the whole deck is rebuilt, `mode=full` says so, and `warnings` explains it (inserting or deleting a page is a reflow, not a revision).
-2. Pages authored in the **HTML lane** are re-laid out by the fast lane and can look different from their neighbours; the tool warns when `deck.html` sits in the artifact directory.
-3. `report.json` is never rewritten behind your back: after a patch it still describes the previous bytes, `report_status=stale` says so, and `ppt_image` refreshes the render layers when you need evidence.
+2. **Use the original design source.** Revalidate revised HTML with `html_create`, or pass the revised `svg_path`. Legacy outline-only decks need a design source before updating.
+3. After a revision `report.json` describes the revised package structure. Render and review it again before finalizing; old evidence does not verify changed bytes.
 
 ## Office document lane: ship the attachments with the deck
 
@@ -461,7 +461,7 @@ A deck can also be produced by several agents working in parallel: one scouting 
 - 🔍 **Image scout**: writes image candidates into a candidate pool only, never into the artifact directory. Searching and freezing are separate steps — freezing belongs to the lead agent.
 - 📚 **Research agent**: writes sourced notes and structured data points only.
 - 🧭 **Frame agent**: produces the outline payload and Art Direction only; it creates no deliverable files.
-- 🎯 **Lead agent**: exclusively owns `ppt_outline` / `html_create` / `ppt_create` / `ppt_image`. The default delivery is `outline → pptx` (fast lane); use `outline → html → pptx` when the layout must be bespoke, and add `re-render → per-page review → finalize` only when verification is wanted.
+- 🎯 **Lead agent**: owns the outline, design source, conversion, and final rendered-slide review.
 
 Roles, inputs and outputs, write boundaries (who writes `outline.json`, who writes `deck.html`, who only produces a candidate list), dependency order, and failure fallbacks — including the real case of "image sources unavailable → fall back to a zero-external-link vector design" — are documented in **[Multi-Agent Workflow](docs/agent-workflow.md)** (the document is written in Chinese).
 

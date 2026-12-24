@@ -87,6 +87,16 @@ describe('PPT preset row configuration', () => {
     expect(String(persona?.config?.prefix)).not.toContain('{{cwd}}')
   })
 
+  it('directs the agent through design authoring and review before delivery', () => {
+    const persona = (preset!.config?.plugins as Row[]).find(row => row.id === 'persona')
+    const prefix = String(persona?.config?.prefix)
+    expect(prefix).toMatch(/ppt_outline.*html_create.*ppt_create\(html_path\).*审看最终 PPTX/su)
+    expect(prefix).toContain('html_create(draft_path=...)')
+    expect(prefix).toContain('交付前默认审稿')
+    expect(prefix).toContain('finalize_visual_review=true')
+    expect(prefix).not.toContain('快车道')
+  })
+
   it('names a default the registry can resolve for headless', () => {
     expect(registry).toBeDefined()
     expect(registry!.name).toBe('@deepseek-ai/dsh-agent-preset-registry')

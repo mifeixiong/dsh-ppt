@@ -18,6 +18,7 @@ export interface PptQualityReport {
     machine_owned: true;
     generated_at: string;
     pptx_path: string;
+    pptx_sha256?: string;
     structural_status: QualityLayerStatus;
     render_status: QualityLayerStatus;
     automatic_visual_status: QualityLayerStatus;
@@ -82,9 +83,9 @@ export declare class QualityRuntime {
     refresh(owner: SessionOwner, workspace: string, pptxPathInput: string, modelReviewAvailable: boolean, signal?: AbortSignal, nativeAutomationApproved?: boolean): Promise<PptQualityReport | undefined>;
     evaluate(owner: SessionOwner, workspace: string, pptxPathInput: string, htmlPreviewInputs: string[], reportPathInput: string, visualReviewPathInput: string, expectedPages: number, modelReviewAvailable: boolean, conversion?: Record<string, unknown>, signal?: AbortSignal, nativeAutomationApproved?: boolean): Promise<PptQualityReport>;
     /**
-     * Structural-only pass for the fast lane.
+     * Structural report for SVG conversion or when a revised deck still needs rendering.
      *
-     * The fast lane has no HTML previews to compare against and does not ask for
+     * SVG has no HTML previews to compare against and this pass does not ask for
      * a PPTX render, so the two layers that *can* run without either — package
      * structure and image quality — are the two it runs. Everything else is
      * recorded as `not_performed`, which keeps the report honest: `overall_status`
@@ -92,4 +93,4 @@ export declare class QualityRuntime {
      */
     evaluateStructural(workspace: string, pptxPathInput: string, reportPathInput: string, visualReviewPathInput: string, expectedPages: number, modelReviewAvailable: boolean, conversion?: Record<string, unknown>, signal?: AbortSignal): Promise<PptQualityReport>;
 }
-export declare function applyVisualReview(workspace: string, reportPathInput: string, reviewPathInput: string): Promise<PptQualityReport>;
+export declare function applyVisualReview(workspace: string, reportPathInput: string, reviewPathInput: string, pptxPathInput?: string): Promise<PptQualityReport>;

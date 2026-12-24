@@ -13,6 +13,7 @@ export interface HtmlCreateResult {
     design_findings: DesignFinding[];
     design_validation_path: string;
 }
+export declare const PPT_HTML_MAX_BYTES: number;
 export declare function validateDeckHtmlSource(workspace: string, artifactRoot: string, html: string, outlineLength: number, designPlan?: ArtDirection, strictDesign?: boolean): Promise<{
     fonts: string[];
     primaryFonts: string[];

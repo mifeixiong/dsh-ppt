@@ -1,11 +1,11 @@
 /**
- * Per-page repackaging for the deterministic lanes.
+ * Per-page repackaging for authored HTML and SVG decks.
  *
  * Why this exists: `ppt_create` renders the whole deck, so a one-word change on
  * page 4 used to mean re-laying out every page — and rewriting bytes for pages
  * nobody touched, including any hand edit made in PowerPoint afterwards. This
  * module keeps that from happening. The caller rebuilds a *reference* deck from
- * the edited outline (cheap: the fast lane is deterministic), and only the named
+ * the revised design source, and only the named
  * pages are spliced into the existing package:
  *
  *   ppt/slides/slideN.xml            replaced

@@ -31,10 +31,10 @@
 | `ppt_fonts` | 只读查询**插件批准注册表内当前可用**的字体（不是本机全量字体清单） |
 | `ppt_themes` | 只读查询内置主题库：目录、单套完整配方（配色、排印规则、签名手法、海报排印方案、生成式纹样、禁用习惯、素材处理、渐变）、按页型展开的逐页视觉方案（构图、疏密、底色角色、标题处理、帧策略、具体色值、可选渐变与 poster_move），以及按 `motif_id` 生成的 SVG 纹样 |
 | `ppt_outline` | 校验大纲与 Art Direction，原子生成 `outline.json` 与 `design-plan.json`；给了 `theme_id` 时同时校验主题一致性 |
-| `html_create` | **精修车道专用**：校验受限静态 HTML，原子写 `deck.html`，并逐页渲染 PNG 预览 |
-| `ppt_create` | 出稿的唯一入口：给 `html_path` 时转换 HTML；给 `svg_path` 时把受限 SVG 的自由路径、形状内渐变、虚线与箭头翻译成原生 DrawingML；两个都不给时按 `outline.json` 直接排版出 PPTX（快车道）；也负责 `finalize_visual_review=true` |
+| `html_create` | 校验 HTML，支持 `html` 或同目录 `draft_path`，写入 `deck.html` 与逐页预览 |
+| `ppt_create` | 转换 HTML 或 SVG 设计稿；出稿恰好需要一个源。也负责 `finalize_visual_review=true` |
 | `ppt_image` | 用真实渲染器打开 PPTX，输出逐页 PNG 与联系表，并可刷新机器质量报告 |
-| `ppt_update` | **改稿入口**：先改 `outline.json`（或 SVG 车道的 `deck.svg`）里受影响的页，再传 `pages=[...]`；只重排这些页并把 OOXML 拼回原文件，其余页字节不变（含 PowerPoint 里手改过的页），证据写 `deck-patch.json`。页数增减不能就地做：会整份重建并在结果里标 `mode=full` |
+| `ppt_update` | 用修订后的 `html_path` 或 `svg_path` 更新指定页，局部修改保留未改页的原始字节 |
 
 文档车道（来源是 `dsh-office-tools`，宿主挂载它时才出现；插件只允许、不自己注册）:
 
@@ -46,24 +46,13 @@
 
 车道边界：`ppt_create` 在 PPT 模式里永远是本插件的出稿管线（同名工具被预设作用域遮蔽），office 的 `ppt_create` 只在其他预设里可用；`ppt_read` 读的是既有文件的文字与几何，不是渲染证据，视觉判断仍以 `ppt_image` 为准。车道缺席时（headless、或 profile 没挂 office bundle）不要声称能写 docx/xlsx。
 
-### 0.1 两条车道：快车道是默认
+### 0.1 默认使用 HTML 设计稿
 
-| | 快车道（默认） | 精修车道（按需） |
-| :--- | :--- | :--- |
-| 调用序列 | `ppt_outline` → `ppt_create`（不带 `html_path`） | `ppt_outline` → `html_create` → `ppt_create`（带 `html_path`） |
-| 排版来源 | 插件按 `outline.json` 的 `style.layout` 与 `art_direction` 确定性排版 | 模型手写的 1280×720 静态 HTML |
-| 依赖 | 无浏览器、无回渲 | 需要本机浏览器内核做逐页回渲与 `RUI_*` 校验 |
-| 产物 | 原生可编辑 PPTX（文本/形状/图片都是真对象） | 同上 |
-| 质量层 | `report.json`：structural 实算，render 与 visual 两层为 `not_performed`，`overall_status=unverified` | 同上，可按需跑 `ppt_image` + 审稿闭环 |
-| 适用 | 绝大多数汇报稿；页数多、时间紧 | 需要非模板化版式、严格复刻品牌规范、需要回渲验证 |
+逐页选择视觉锚点与本地资产，按大纲和 Art Direction 写 HTML，然后校验预览、转 PPTX、审看成品。
 
-两条车道共用同一个 PPTX 写入器与同一套 OOXML 校验，区别只在「页面怎么来」：快车道由代码排，精修车道由模型排。快车道同样遵守画布 1280×720、72/64 页边距、字号层级、正文 4.5:1 对比度等纪律，所以两条车道的稿子看起来是同一个产品。
-
-### 0.2 第三条：SVG 车道（`ppt_create` 带 `svg_path`）
+### 0.2 SVG 设计稿
 
 需要自由矢量图形（示意图、流程图、海报化构图、形状内渐变、箭头）时，写一份受限 SVG 到工件目录，再让 `ppt_create` 带 `svg_path` 出稿：图元逐个翻译成 DrawingML（`custGeom`、`gradFill`、`headEnd/tailEnd`），文本按字体度量反解基线，不开浏览器、不栅格化。页数必须与 `outline.json` 一致；不支持的图元会带页号与元素 id 报错，`warnings` 里给出对比度、越界与字体缺失告警。格式与契约见 [SVG 车道](svg-lane.md)。
-
-快车道覆盖大纲允许的全部布局：`cover`/`center`/`full-bleed`/`closing`/`quote-focus` 走海报页，`title-content` 走正文页，`two-column`/`three-column`/`grid`/`split` 走分栏页，`timeline-*`/`process-*` 走步骤页，`chart-focus` 走数据页（同页 `data` 项 ≥3 时画条形对比，否则画指标栅格），`hero-image`/`image-*` 走图文页。
 
 两条必须记住的限制：
 
@@ -196,23 +185,13 @@ ppt-output/_staging/<topic>/
 ## 4. 依赖顺序与质量门
 
 ```
-默认（快车道，两步出稿）
-Gate A  澄清（ask_user_question）
-   ↓
-Gate C  ppt_outline  → <root> / outline.json / design-plan.json / fonts
-   ↓
-Gate F  ppt_create(outline_path, output_path)      → deck.pptx  ← 到此可交付
-
-可选（精修车道，需要手工版式时才走）
-Gate B  并行：材料 agent 出 research/  ·  搜图 agent 出 images/candidates.json
-   ↓
-Gate D  冻结素材：候选 → <root>/assets/images/ + source-manifest.json
-   ↓
-Gate E  html_create(outline_path, design_plan_path, html)  → deck.html + preview/*.png
-   ↓
-Gate F  ppt_create(html_path, outline_path, output_path)   → deck.pptx
-
-可选（质检闭环，仅在要求验证/审稿时走）
+默认完整制作（HTML）
+Gate A  核对需求、用户给的大纲、项目资料和资产索引
+Gate B  逐页映射事实、图片与数据来源
+Gate C  ppt_outline → outline.json / design-plan.json
+Gate D  冻结素材到 assets/images，记录来源与工况
+Gate E  html_create(html 或 draft_path) → deck.html / 逐页预览
+Gate F  ppt_create(html_path, outline_path, output_path) → deck.pptx
 Gate G  ppt_image(pptx_path, backend=auto, refresh_quality=true)  → 逐页图 + 联系表 + 重算机器四层
    ↓
 Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(..., finalize_visual_review=true)
@@ -290,7 +269,7 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 | Art Direction 校验失败 | `PPT_ART_DIRECTION_INVALID`（页数不匹配、`background_sequence` 与逐页 `background_role` 不一致、字体族不在注册表等） | 按返回的 issues 逐条改，重新调 `ppt_outline`；不复用半成品 |
 | 大纲有 chart 但数据未落实 | `html_create` 报「大纲里仍有数据待补的 chart」 | 回框架 agent 补 `data_ref` 或同页 `data` 项，或把这页降级为 `point` |
 | 材料不可得 | 材料 agent 交不出带来源的事实 | 降级为「只用用户提供的材料」，交付说明里标注来源缺失，绝不编造 |
-| 需要重做某几页 | `html_create` 报输出已存在（同目录已有 `deck.html`） | 重新调 `ppt_outline` 拿新目录，或换 `artifact_title`；不要原地覆盖 |
+| 需要重做某几页 | 用户给出页码或逐页审稿标记 | 修订原设计稿；HTML 重新验证并刷新预览，再调用 `ppt_update` |
 | 搜图 agent 整体失败 | 候选池为空或全不可用 | 主 agent 自己补一次 `image_search`；仍不可用则走 5.1 |
 | 材料 agent 整体失败 | `research/` 为空 | 主 agent 用 `web_search` / `browser_visit` 自采；时间不允许就退到用户材料 |
 
@@ -300,14 +279,7 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 
 主 agent 视角，照抄即可。
 
-**快车道（默认，两步出稿）**
-
-1. `ask_user_question` 补齐用途、受众、页数、语言、品牌；用户已给的不要重复问。
-2. `ppt_outline`：一次写全 `slides` 与 `art_direction`，读返回的 `outline_path`、`design_status`、`fonts`、`blocking_warnings`；非空就地返工。
-3. `ppt_create`：只给 `outline_path` 与 `output_path`，**不要传 `html_path`**。拿到 `pptx_path` 与 `report.json`。
-4. 交付时照抄 `report.json` 的各层状态：structural 为实算结果，render / automatic_visual / model_visual 是 `not_performed`，`overall_status=unverified`。
-
-**精修车道（需要手工版式时）**
+**默认流程（HTML）**
 
 1. `ask_user_question` 补齐用途、受众、页数、语言、品牌。
 2. `todo_write` 建清单，把三个子角色的任务与写入范围写清楚。
@@ -317,15 +289,12 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 6. 冻结素材到 `<root>/assets/images/`，写 `assets/source-manifest.json`（图源不可用就跳去零外链矢量方案）。
 7. 写 HTML（逐页声明与 Art Direction 一致的构图、密度、背景；关键元素带上角色标记）→ `html_create`，带上 `design_plan_path`；逐条读完返回的 `ART_*` / `RUI_*` design findings（设计法则见 [设计法则层](design-rules.md)），`ppt_create` 之前清掉。
 8. `ppt_create` 出 `deck.pptx`。
-9. `ppt_image(backend=auto, refresh_quality=true)`。
+9. 如转换报告尚无可用的成品回渲，调用 `ppt_image(backend=auto, refresh_quality=true)`。
 10. `read_image` 看完全部联系表 + 封面/目录/数据页/复杂对比页/结束页 + 全部高风险页。
 11. `write` 出 `visual-review.json`。
 12. `ppt_create(..., finalize_visual_review=true)` 重算四层。
 13. 只有总体状态为 `verified` 才对外声明通过；否则写明是哪一层没执行或失败。
 
-**质检闭环（可选，仅在要求验证时）**
-
-`ppt_image(backend=auto, refresh_quality=true)` → `read_image` 审稿 → `write visual-review.json` → `ppt_create(finalize_visual_review=true)`。没走这一步就不要说“已验证”。
 
 ---
 
