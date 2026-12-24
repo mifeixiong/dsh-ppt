@@ -311,14 +311,14 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 
 ---
 
-## 8. 分支与归属：只并入 fork，不提上游 PR
+## 8. 分支与归属：独立项目，main 即发布线
 
-这个插件在 `mifeixiong/dsh-ppt`（fork）上维护。**改动直接并入 fork 的 `main`，
-不再向上游 `yejiming/dsh-ppt` 开 PR。**
+这个项目在 `mifeixiong/dsh-ppt` 独立维护（自 0.4.0 起从 `yejiming/dsh-ppt` 分离，
+原始著作权与 MIT 署名保留）。**改动直接并入 `main` 并推送，交付即完成。**
 
-- 改完 → 合并进 fork `main` → 推送，交付即完成；fork 的 `main` 就是这条发布线。
-- 不创建上游 PR，也不为了等上游合并而把分支停在半成品状态。
-- GitHub 直连不可达，`git` 与 `gh` 都要显式走代理：
-  `git -c http.proxy=http://127.0.0.1:7897 push fork main`。
+- 改完 → 合并进 `main` → 推送，交付即完成；`main` 就是这条发布线。
+- 与原仓库不再有同步或 PR 关系，也不为了等任何人合并而把分支停在半成品状态。
+- GitHub 直连不可达时，`git` 要显式走代理：
+  `git -c http.proxy=http://127.0.0.1:7897 push origin main`。
 - 主工作区可能压着在途改动；要动这个仓库时用 `git worktree` 开一棵隔离工作树，
   别在主工作区上叠加提交。

@@ -9,8 +9,6 @@
 <p align="center">
   <img src="https://img.shields.io/github/stars/mifeixiong/dsh-ppt?style=flat-square" alt="Stars">
   &nbsp;
-  <img src="https://img.shields.io/badge/fork%20of-yejiming%2Fdsh-ppt-8A2BE2?style=flat-square" alt="Fork of yejiming/dsh-ppt">
-  &nbsp;
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License">
 </p>
 <p align="center">
@@ -24,15 +22,13 @@
 
 </p>
 
-## Source fork and upstream
+## About this project
 
-> **This repository is a maintained fork of [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt).**
+> **DSH PPT is an independent open-source project maintained at [mifeixiong/dsh-ppt](https://github.com/mifeixiong/dsh-ppt).**
 >
-> The **default install source and the upstream declared by the plugin head** is [mifeixiong/dsh-ppt](https://github.com/mifeixiong/dsh-ppt): `repository` / `homepage` / `bugs` / `dsh.install` in `package.json`, `source.repository` in `dsh-plugin.json`, and the header declared in `src/index.ts` / the built `lib/index.mjs` all point there.
+> The project originated from [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt) (MIT); the original copyright remains with its author. Starting with 0.4.0 it ships as its own repository with its own package name and plugin id — it is no longer part of the original repository's fork network, and it neither syncs with nor sends pull requests to that repository.
 >
-> Changes land on this fork's `main` and are pushed from there — **no pull requests are sent upstream**; the upstream repository is a sync source only.
->
-> The package name `@yejiming/dsh-ppt` and the plugin id `io.github.yejiming.dsh-ppt` keep the upstream identifiers as a drop-in compatible name. This fork is not published to npm; install it from GitHub.
+> Package name `@mifeixiong/dsh-ppt`, plugin id `io.github.mifeixiong.dsh-ppt`: `repository` / `homepage` / `bugs` / `dsh.install` in `package.json`, `id` / `source.repository` in `dsh-plugin.json`, and the header in `src/index.ts` / the built `lib/index.mjs` all point at this project. It is not published to npm yet; install it from GitHub.
 
 ## Highlights
 
@@ -65,7 +61,7 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 
 ### 2. Installation
 
-This fork is not published to npm; install it straight from the GitHub repository (`dsh plugin add` accepts `github:` specs):
+This project is not published to npm yet; install it straight from the GitHub repository (`dsh plugin add` accepts `github:` specs):
 
 ```bash
 # Install via DSH plugin manager (works for the web and headless profiles)
@@ -526,4 +522,4 @@ The `@deepseek-ai/*` packages (`cordis`, `dsh-agent-preset-registry`, `dsh-agent
 
 This project is licensed under the [MIT License](LICENSE).
 
-This repository is a fork of [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt): the original copyright stays with the upstream author, and this fork's changes are released under MIT as well. Built-in theme colours are drawn from the public palettes of IBM Carbon, Tailwind CSS, Radix Colors and Microsoft Fluent 2; third-party runtime dependencies keep their own licences (see [Reference projects and credits](#reference-projects-and-credits)).
+DSH PPT originated from [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt): the original copyright stays with its author, and this project's changes since 0.4.0 are released under MIT as well. Built-in theme colours are drawn from the public palettes of IBM Carbon, Tailwind CSS, Radix Colors and Microsoft Fluent 2; third-party runtime dependencies keep their own licences (see [Reference projects and credits](#reference-projects-and-credits)).

@@ -161,7 +161,7 @@ describe('PPT preset contract', () => {
     expect(source).toContain("name: '@deepseek-ai/dsh-tool-ask-user'")
     expect(source).toContain("name: '@deepseek-ai/dsh-tool-todo'")
     expect(source).toContain("name: '@deepseek-ai/dsh-tool-web'")
-    expect(source).toContain("name: '@yejiming/dsh-ppt/tools'")
+    expect(source).toContain("name: '@mifeixiong/dsh-ppt/tools'")
     expect(source).not.toMatch(/dsh-tool-(?:goal|jobs|skill|subagent|fs-search)/u)
     // The shell tool is a platform split: bash off on Windows, pwsh on only Windows.
     expect(source).toMatch(/id: tool-bash[\s\S]*?disabled: !!js process\.platform === 'win32'/u)

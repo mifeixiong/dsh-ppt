@@ -14,7 +14,7 @@
       config:
         default: ppt
     - id: ppt
-      name: '@yejiming/dsh-ppt'
+      name: '@mifeixiong/dsh-ppt'
 
     # The PPT preset itself. An agent preset is an ordinary composition row, so
     # the definition lives here instead of in a `<dshHome>/.agent-presets/<id>`
@@ -110,7 +110,7 @@
               searchTimeoutMs: 60000
 
           - id: ppt-tools
-            name: '@yejiming/dsh-ppt/tools'
+            name: '@mifeixiong/dsh-ppt/tools'
 
 # Disable the stock headless runner when present, then add a PPT-aware runner.
 # On Web the inserted runner waits for the absent headless-only service and
@@ -119,7 +119,7 @@
   disabled: true
 - insert:
     - id: ppt-headless-runner
-      name: '@yejiming/dsh-ppt/headless'
+      name: '@mifeixiong/dsh-ppt/headless'
       inject: [headlessStartup]
       disabled: !!js >-
         !(process.argv.includes('--profile=headless') ||

@@ -9,8 +9,6 @@
 <p align="center">
   <img src="https://img.shields.io/github/stars/mifeixiong/dsh-ppt?style=flat-square" alt="Stars">
   &nbsp;
-  <img src="https://img.shields.io/badge/fork%20of-yejiming%2Fdsh-ppt-8A2BE2?style=flat-square" alt="Fork of yejiming/dsh-ppt">
-  &nbsp;
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License">
 </p>
 <p align="center">
@@ -24,15 +22,13 @@
 
 </p>
 
-## 源 fork 与上游
+## 关于本项目
 
-> **本仓库是 [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt) 的维护 fork。**
+> **DSH PPT 是 [mifeixiong/dsh-ppt](https://github.com/mifeixiong/dsh-ppt) 独立维护的开源项目。**
 >
-> 当前的**默认安装源与插件头声明的上游**是 [mifeixiong/dsh-ppt](https://github.com/mifeixiong/dsh-ppt)：`package.json` 的 `repository` / `homepage` / `bugs` / `dsh.install`、`dsh-plugin.json` 的 `source.repository`，以及入口源码 `src/index.ts` / 构建产物 `lib/index.mjs` 里的头部声明，全部指向它。
+> 项目源自 [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt)（MIT）：原始著作权归原作者所有。自 0.4.0 起，本项目作为独立仓库、独立包名与插件 id 发布，不再属于原仓库的 fork 网络，也不与它同步或向它提交 PR。
 >
-> 本 fork 的改动只并入自己的 `main` 并推送，**不向上游提 PR**；上游仓库仅作为同步来源。
->
-> 包名 `@yejiming/dsh-ppt` 与插件 id `io.github.yejiming.dsh-ppt` 保留上游标识，作为可直接替换（drop-in）的兼容名；本 fork 未发布到 npm，安装走 GitHub 规格。
+> 包名 `@mifeixiong/dsh-ppt`，插件 id `io.github.mifeixiong.dsh-ppt`；`package.json` 的 `repository` / `homepage` / `bugs` / `dsh.install`、`dsh-plugin.json` 的 `id` / `source.repository`，以及入口源码 `src/index.ts` / 构建产物 `lib/index.mjs` 里的头部声明，全部指向本项目。项目尚未发布到 npm，安装走 GitHub 规格。
 
 ## 产品亮点
 
@@ -66,7 +62,7 @@
 
 ### 2. 快速安装
 
-本 fork 未发布到 npm，直接从 GitHub 仓库安装（`dsh plugin add` 接受 `github:` 规格）：
+本项目尚未发布到 npm，直接从 GitHub 仓库安装（`dsh plugin add` 接受 `github:` 规格）：
 
 ```bash
 # 通过 DSH 插件管理器安装，web / headless profile 都适用
@@ -557,4 +553,4 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 本项目基于 [MIT License](LICENSE) 开源。
 
-本仓库是 [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt) 的 fork：原始著作权归上游作者，本 fork 的修改同样以 MIT 发布。内置主题的色值取自 IBM Carbon / Tailwind CSS / Radix Colors / Microsoft Fluent 2 的公开色板；第三方运行时依赖各自保留原始许可（见[参考项目与致谢](#参考项目与致谢)）。
+本项目源自 [yejiming/dsh-ppt](https://github.com/yejiming/dsh-ppt)：原始著作权归原作者所有，本项目自 0.4.0 起以独立项目发布，修改同样以 MIT 发布。内置主题的色值取自 IBM Carbon / Tailwind CSS / Radix Colors / Microsoft Fluent 2 的公开色板；第三方运行时依赖各自保留原始许可（见[参考项目与致谢](#参考项目与致谢)）。

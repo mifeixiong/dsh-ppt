@@ -1,9 +1,9 @@
 {
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "manifestVersion": "0.15",
-  "id": "io.github.yejiming.dsh-ppt",
+  "id": "io.github.mifeixiong.dsh-ppt",
   "name": "DSH PPT",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "facets": {
     "host": {
       "entry": "lib/index.mjs",
