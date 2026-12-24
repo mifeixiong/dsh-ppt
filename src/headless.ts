@@ -70,7 +70,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     meta: { cwd: process.cwd(), agentPreset: preset.id },
     agentOptions: { provider: selection.provider, model: selection.model },
     setup: async (agentCtx) => {
-      installModelSelection(agentCtx, { current: selection, assembled: undefined })
+      installModelSelection(agentCtx)
       await presets.mount(agentCtx, preset.id)
     },
   })

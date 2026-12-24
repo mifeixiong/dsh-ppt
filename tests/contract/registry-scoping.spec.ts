@@ -11,7 +11,8 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import ToolRegistry, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import ToolsService, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
 import { describe, expect, it } from 'vitest'
 
 function fixtureTool(name: string, marker: string): ToolDefinition {
@@ -34,7 +35,8 @@ describe('tool registry scoping probe', () => {
       tools() { return () => undefined },
       section() { return () => undefined },
     } as never)
-    await ctx.plugin(ToolRegistry).await()
+    await ctx.plugin(ToolsService).await()
+    ctx.tools.setRoot(new NativeToolRegistry())
 
     // Host level: dsh-office-tools registers ppt_create globally.
     ctx.tools.register(fixtureTool('ppt_create', 'office'))
@@ -50,7 +52,7 @@ describe('tool registry scoping probe', () => {
     // Preset level: dsh-ppt registers its own ppt_create in the agent scope.
     expect(() => scope.ctx.tools.register(fixtureTool('ppt_create', 'dsh-ppt'))).not.toThrow()
 
-    const visible = ctx.tools.schemas(key)
+    const visible = ctx.tools.getAll(key)
     const create = visible.filter(item => item.name === 'ppt_create')
     expect(create).toHaveLength(1)
     expect(create[0]!.description).toContain('dsh-ppt')
@@ -60,7 +62,7 @@ describe('tool registry scoping probe', () => {
     // And restrict() still names globals only, so denying the office pair does
     // not remove the preset's own registration.
     expect(() => scope.ctx.tools.restrict({ deny: ['ppt_read', 'word_create'] })).not.toThrow()
-    const afterDeny = ctx.tools.schemas(key).map(item => item.name).sort()
+    const afterDeny = ctx.tools.getAll(key).map(item => item.name).sort()
     expect(afterDeny).toContain('ppt_create')
     expect(afterDeny).not.toContain('ppt_read')
     expect(afterDeny).not.toContain('word_create')

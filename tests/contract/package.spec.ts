@@ -6,12 +6,14 @@ describe('package contract', () => {
   it('publishes the five runtime entries and three-platform support', async () => {
     const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
       name: string
+      engines: { node: string; dsh: string }
       main: string
       os: string[]
       exports: Record<string, string | { types: string; default: string }>
       files: string[]
     }
     expect(manifest.name).toBe('@mifeixiong/dsh-ppt')
+    expect(manifest.engines.dsh).toBe('^0.4.0-alpha.1')
     expect(manifest.os).toEqual(['darwin', 'linux', 'win32'])
     expect(Object.keys(manifest.exports)).toEqual(expect.arrayContaining(['.', './tools', './headless', './runtime', './schemas']))
     expect(manifest.files).toContain('cordis.patch.yml')
@@ -50,6 +52,8 @@ describe('package contract', () => {
     expect(patch).toContain("name: '@deepseek-ai/dsh-agent-preset'")
     expect(patch).toContain("name: '@deepseek-ai/dsh-agent-preset-registry'")
     expect(patch).toContain("name: '@mifeixiong/dsh-ppt/headless'")
+    expect(patch).toContain("name: '@deepseek-ai/dsh-tool-registry-native'")
+    expect(patch).not.toContain('dsh-agent-tool-presentation')
     expect(patch.match(/inject: \[headlessStartup\]/gu)).toHaveLength(2)
     expect(patch.match(/process\.argv\.includes\('--profile=headless'\)/gu)).toHaveLength(2)
     expect(patch).toMatch(/id: headless-runner[\s\S]*?disabled: true/u)

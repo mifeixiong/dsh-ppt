@@ -53,7 +53,7 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 
 ### 1. Prerequisites
 
-- **DeepSeek Harness 0.2.0-rc.2 or newer** (this plugin declares the DSH peer range `^0.2.0-rc.2`; a mismatched runtime refuses to load it)
+- **DeepSeek Harness 0.4.0-alpha.1 or newer within 0.4.x** (this plugin declares `engines.dsh` as `^0.4.0-alpha.1`; a runtime outside that range refuses to load it; 0.2/0.3 are no longer supported)
 - Any of the following office software installed locally (for high-fidelity rendering and visual review):
   - **macOS**: Keynote or Microsoft PowerPoint
   - **Windows**: Microsoft PowerPoint
@@ -99,7 +99,7 @@ The plugin runs inside the DSH host process. Generation, re-rendering, and quali
 
 | Item | Requirement | Notes |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.2.0-rc.2` or newer | The plugin declares 19 `@deepseek-ai/*` peer dependencies (18 at `^0.2.0-rc.2`, plus `@deepseek-ai/cordis` at `^4.0.1`). A mismatched runtime refuses to load the plugin, so neither PPT mode nor its 22 core tools get mounted |
+| DeepSeek Harness | `0.4.0-alpha.1` (0.4.x) | Compatibility is decided by `engines.dsh: ^0.4.0-alpha.1`; the plugin also declares 20 `@deepseek-ai/*` peer dependencies (19 DSH packages at `^0.4.0-alpha.1` plus `@deepseek-ai/cordis` at `^4.2.2-alpha.3`). A mismatched runtime refuses to load the plugin, so neither PPT mode nor its 22 core tools get mounted |
 | Node.js | `>= 20.19.0` | Declared by `engines.node` in `package.json` |
 | Operating system | Windows / macOS / Linux | `os` in `package.json` lists only `win32`, `darwin`, and `linux`. Any other platform fails at load time with `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium-based browser | Chrome, Chromium, or Edge installed locally | Used for HTML validation rendering, `browser_visit`, and HTML preview screenshots. `playwright install` is not needed: the plugin probes for a local executable and then launches it explicitly via `chromium.launch({ executablePath })` |
@@ -516,7 +516,7 @@ This plugin is not built from scratch. The table below lists only the third-part
 
 ### Host SDK
 
-The `@deepseek-ai/*` packages (`cordis`, `dsh-agent-preset-registry`, `dsh-agent-preset`, `dsh-sandbox`, `dsh-subprocess`, `dsh-tools`, …) are the DeepSeek Harness host contract. They are declared as `peerDependencies` (`^0.2.0-rc.2`) and are not shipped with this plugin.
+The `@deepseek-ai/*` packages (`cordis`, `dsh-agent-preset-registry`, `dsh-agent-preset`, `dsh-sandbox`, `dsh-subprocess`, `dsh-tools`, `dsh-tool-registry-native`, …) are the DeepSeek Harness host contract. They are declared as `peerDependencies` (DSH packages at `^0.4.0-alpha.1`, `@deepseek-ai/cordis` at `^4.2.2-alpha.3`) and are not shipped with this plugin; compatibility is decided by `engines.dsh` (`^0.4.0-alpha.1`).
 
 ## License
 

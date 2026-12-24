@@ -54,7 +54,7 @@
 
 ### 1. 运行环境准备
 
-- **DeepSeek Harness 0.2.0-rc.2 或更高版本**（本插件的 DSH 依赖声明为 `^0.2.0-rc.2`，与运行时版本一致；版本不匹配时插件会被拒绝加载）
+- **DeepSeek Harness 0.4.0-alpha.1 或更高的 0.4.x 版本**（本插件的 `engines.dsh` 声明为 `^0.4.0-alpha.1`，运行时版本不满足时插件会被拒绝加载；0.2/0.3 不再支持）
 - 电脑已安装以下任意办公软件（用于高保真渲染与视觉质检）：
   - **macOS**：Keynote 或 Microsoft PowerPoint
   - **Windows**：Microsoft PowerPoint
@@ -101,7 +101,7 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 | 项目 | 要求 | 说明 |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.2.0-rc.2` 或更高 | 插件声明 19 项 `@deepseek-ai/*` 对等依赖（其中 18 项为 `^0.2.0-rc.2`，`@deepseek-ai/cordis` 为 `^4.0.1`）。版本不匹配时插件被拒绝加载，PPT 模式与 22 项核心工具都不会挂载 |
+| DeepSeek Harness | `0.4.0-alpha.1`（0.4.x） | 插件以 `engines.dsh: ^0.4.0-alpha.1` 判定兼容性，并声明 20 项 `@deepseek-ai/*` 对等依赖（其中 19 项 DSH 包为 `^0.4.0-alpha.1`，`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`）。版本不匹配时插件被拒绝加载，PPT 模式与 22 项核心工具都不会挂载 |
 | Node.js | `>= 20.19.0` | `package.json` 的 `engines.node` 声明 |
 | 操作系统 | Windows / macOS / Linux | `package.json` 的 `os` 只声明 `win32`、`darwin`、`linux`；其它平台在插件加载期抛 `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium 系浏览器 | 本机已安装 Chrome、Chromium 或 Edge | HTML 校验渲染、`browser_visit` 与 HTML 预览截图都靠它。不需要 `playwright install`：插件只探测本机可执行文件，再用 `chromium.launch({ executablePath })` 显式启动 |
@@ -547,7 +547,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ### 宿主 SDK
 
-`@deepseek-ai/*`（`cordis`、`dsh-agent-preset-registry`、`dsh-agent-preset`、`dsh-sandbox`、`dsh-subprocess`、`dsh-tools` 等）是 DeepSeek Harness 的宿主契约，以 `peerDependencies` 声明（`^0.2.0-rc.2`），不随本插件分发。
+`@deepseek-ai/*`（`cordis`、`dsh-agent-preset-registry`、`dsh-agent-preset`、`dsh-sandbox`、`dsh-subprocess`、`dsh-tools`、`dsh-tool-registry-native` 等）是 DeepSeek Harness 的宿主契约，以 `peerDependencies` 声明（DSH 包 `^0.4.0-alpha.1`，`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`），不随本插件分发；兼容性由 `engines.dsh`（`^0.4.0-alpha.1`）判定。
 
 ## 开源协议
 

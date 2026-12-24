@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent, createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import ToolRegistry, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import ToolsService, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
 import { describe, expect, it, vi } from 'vitest'
 import { apply as applyTools } from '../../src/tools.ts'
 import { assertSupportedPlatform } from '../../src/index.ts'
@@ -74,7 +75,7 @@ function toolContext(
         for (const name of deny) denied.add(name)
         return () => { for (const name of deny) denied.delete(name) }
       },
-      schemas() {
+      getAll() {
         return [...definitions.values()].filter(definition => !denied.has(definition.name))
       },
     },
@@ -166,7 +167,8 @@ describe('PPT preset contract', () => {
     // The shell tool is a platform split: bash off on Windows, pwsh on only Windows.
     expect(source).toMatch(/id: tool-bash[\s\S]*?disabled: !!js process\.platform === 'win32'/u)
     expect(source).toMatch(/id: tool-pwsh[\s\S]*?disabled: !!js process\.platform !== 'win32'/u)
-    expect(source).toContain('mode: native')
+    expect(source).toContain("name: '@deepseek-ai/dsh-tool-registry-native'")
+    expect(source).not.toContain('dsh-agent-tool-presentation')
     expect(source).toContain('fetch: false')
     expect(source).toContain('allowParallelInProgress: false')
   })
@@ -174,7 +176,7 @@ describe('PPT preset contract', () => {
   it('registers fourteen package tools and denies unexpected inherited tools', () => {
     const fixture = toolContext()
     applyTools(fixture.context as never)
-    const visible = fixture.context.tools.schemas().map(item => item.name).sort()
+    const visible = fixture.context.tools.getAll().map(item => item.name).sort()
     expect(visible).toEqual(PPT_CORE_TOOL_NAMES)
     expect(fixture.getRecorded()).toEqual({
       visible,
@@ -281,7 +283,8 @@ describe('PPT preset contract', () => {
       tools() { return () => undefined },
       section() { return () => undefined },
     } as never)
-    await ctx.plugin(ToolRegistry).await()
+    await ctx.plugin(ToolsService).await()
+    ctx.tools.setRoot(new NativeToolRegistry())
     let recorded: unknown
     ctx.provide('pptRuntime', {
       recordToolSurface(value: unknown) { recorded = value },
@@ -302,10 +305,10 @@ describe('PPT preset contract', () => {
     standard.ctx.tools.register(fixtureTool('standard_local'))
     const binding = bindScopeParent(agentKey, standardKey)
     await mintScope(ctx, agentKey)
-    expect(ctx.tools.schemas(agentKey).map(item => item.name)).toContain('ssh_exec')
+    expect(ctx.tools.getAll(agentKey).map(item => item.name)).toContain('ssh_exec')
 
     binding.rebind(pptKey)
-    const visible = ctx.tools.schemas(agentKey).map(item => item.name).sort()
+    const visible = ctx.tools.getAll(agentKey).map(item => item.name).sort()
     expect(visible).toEqual(PPT_CORE_TOOL_NAMES)
     expect(recorded).toEqual({
       visible: PPT_CORE_TOOL_NAMES,
@@ -324,7 +327,7 @@ describe('PPT preset contract', () => {
   it('keeps the inherited office document lane visible instead of denying it', () => {
     const fixture = toolContext([...PPT_NATIVE_TOOL_NAMES, 'glob', ...PPT_OFFICE_TOOL_NAMES])
     applyTools(fixture.context as never)
-    const visible = fixture.context.tools.schemas().map(item => item.name).sort()
+    const visible = fixture.context.tools.getAll().map(item => item.name).sort()
 
     // The office tools are the document half of the merged surface: the preset
     // sees them because the host mounted dsh-office-tools, and must allow them.

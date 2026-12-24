@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
-import { Config as PresentationConfig } from '@deepseek-ai/dsh-agent-tool-presentation'
 import AgentPreset from '@deepseek-ai/dsh-agent-preset'
 import { AgentPresetRegistry } from '@deepseek-ai/dsh-agent-preset-registry'
 import { Config as PersonaConfig } from '@deepseek-ai/dsh-persona'
 import { Config as ToolAskUserConfig } from '@deepseek-ai/dsh-tool-ask-user'
 import { Config as ToolBashConfig } from '@deepseek-ai/dsh-tool-bash'
 import { Config as ToolFsConfig } from '@deepseek-ai/dsh-tool-fs'
+import { Config as ToolRegistryNativeConfig } from '@deepseek-ai/dsh-tool-registry-native'
 import { Config as ToolTodoConfig } from '@deepseek-ai/dsh-tool-todo'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
@@ -50,7 +50,7 @@ describe('PPT preset row configuration', () => {
   // differs; the map is typed by the one contract the assertions below rely on.
   const pluginConfig = {
     '@deepseek-ai/dsh-persona': PersonaConfig,
-    '@deepseek-ai/dsh-agent-tool-presentation': PresentationConfig,
+    '@deepseek-ai/dsh-tool-registry-native': ToolRegistryNativeConfig,
     '@deepseek-ai/dsh-tool-bash': ToolBashConfig,
     '@deepseek-ai/dsh-tool-fs': ToolFsConfig,
     '@deepseek-ai/dsh-tool-ask-user': ToolAskUserConfig,
@@ -74,7 +74,15 @@ describe('PPT preset row configuration', () => {
       checked.push(String(row.id))
     }
     // Guards against silently skipping a row whose Config stopped being exported.
-    expect(checked).toEqual(['persona', 'tool-presentation', 'tool-todo'])
+    expect(checked).toEqual(['persona', 'tool-todo'])
+  })
+
+  it('mounts the native tool registry directly instead of the removed presentation selector', () => {
+    const plugins = preset!.config?.plugins as Row[]
+    const registry = plugins.find(row => row.id === 'tool-registry-native')
+    expect(registry?.name).toBe('@deepseek-ai/dsh-tool-registry-native')
+    expect(registry?.config).toBeUndefined()
+    expect(JSON.stringify(rows)).not.toContain('dsh-agent-tool-presentation')
   })
 
   it('keys the persona prompt on prefix, the field 0.2 requires', () => {
