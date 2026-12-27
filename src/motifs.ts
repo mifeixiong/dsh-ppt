@@ -377,6 +377,45 @@ function radialRays(palette: MotifPalette): string {
   return document(520, 520, parts.join(''))
 }
 
+function checkerboard(palette: MotifPalette): string {
+  const ink = hex(palette.ink)
+  const accent = hex(palette.accent)
+  const cell = 40
+  const columns = 16
+  const rows = 9
+  const parts: string[] = []
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      if ((row + column) % 2 !== 0) continue
+      // Every 29th filled cell is accented, so the palette's accent always
+      // appears in the same place for the same canvas.
+      const accentCell = (row * columns + column) % 29 === 12
+      parts.push(`<rect x="${column * cell}" y="${row * cell}" width="${cell}" height="${cell}" fill="${accentCell ? accent : ink}" fill-opacity="${accentCell ? 0.4 : 0.16}"/>`)
+    }
+  }
+  return document(columns * cell, rows * cell, parts.join(''))
+}
+
+function hazardStripe(palette: MotifPalette): string {
+  const ink = hex(palette.ink)
+  const accent = hex(palette.accent)
+  const width = 640
+  const height = 360
+  const pitch = 56
+  const stripe = 28
+  const parts: string[] = []
+  // 45-degree stripes drawn as thick diagonal lines; the viewBox clips the
+  // ends, so no clipPath is needed and the pattern stays a whitelisted primitive.
+  const first = -Math.ceil(height / pitch)
+  const last = Math.ceil(width / pitch)
+  for (let index = first; index <= last; index += 1) {
+    const accentStripe = (index - first) % 5 === 2
+    const x = index * pitch
+    parts.push(`<line x1="${x}" y1="${height}" x2="${x + height}" y2="0" stroke="${accentStripe ? accent : ink}" stroke-width="${stripe}" stroke-opacity="${accentStripe ? 0.55 : 0.82}"/>`)
+  }
+  return document(width, height, parts.join(''))
+}
+
 export const MOTIFS: readonly MotifDefinition[] = [
   { id: 'concentric-circles', name: '同心圆 / concentric circles', placement: 'A 360–520px corner device; one accent ring, the rest hairlines.', description: 'Nested rings with a single accent ring, like a technical target.', width: 480, height: 480, build: concentric },
   { id: 'halftone-dots', name: '半调波点 / halftone dots', placement: 'A 480–720px corner field behind cards; never behind body copy.', description: 'Dot grid whose radius falls off from one corner, the print halftone recipe.', width: 576, height: 336, build: halftone },
@@ -393,6 +432,8 @@ export const MOTIFS: readonly MotifDefinition[] = [
   { id: 'wireframe-globe', name: '经纬球 / wireframe globe', placement: 'A 320–480px device at the right edge of a hero page.', description: 'A latitude/longitude wireframe with one accented meridian.', width: 480, height: 480, build: wireframeGlobe },
   { id: 'square-grid', name: '方形网格 / square grid', placement: 'A background field across two thirds of the page.', description: 'A modular grid with one accented cell.', width: 640, height: 360, build: squareGrid },
   { id: 'radial-rays', name: '射线 / radial rays', placement: 'A 320–520px corner burst; never centred behind a title.', description: 'Sixty rays from a centre, every fifth ray longer.', width: 520, height: 520, build: radialRays },
+  { id: 'checkerboard', name: '棋盘格 / checkerboard', placement: 'A 320–640px edge band or photo border; never behind body copy.', description: 'A 40px checker grid with one deterministic accent cell every 29 filled squares.', width: 640, height: 360, build: checkerboard },
+  { id: 'hazard-stripe', name: '警示条纹 / hazard stripe', placement: 'A 48–120px band along a page edge or slab; never behind text.', description: '45-degree warning stripes on a 56px pitch, one accent stripe in every five.', width: 640, height: 360, build: hazardStripe },
 ]
 
 export const MOTIF_IDS: readonly string[] = MOTIFS.map(motif => motif.id)

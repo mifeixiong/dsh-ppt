@@ -236,7 +236,28 @@ function naturalPageNumber(path: string): number {
 
 function processFailure(name: string, exitCode: number | null, stdout: string, stderr: string): string {
   const diagnostic = safeErrorMessage(stderr.trim() || stdout.trim(), 1_000)
-  return `${name} exited with ${exitCode ?? 'no exit code'}${diagnostic.length === 0 ? '' : `: ${diagnostic}`}`
+  return withRenderFailureHint(`${name} exited with ${exitCode ?? 'no exit code'}${diagnostic.length === 0 ? '' : `: ${diagnostic}`}`)
+}
+
+// Renderer stderr is the only place the sandbox runner explains why a native
+// app or the confined converter was refused; turn those signatures into an
+// actionable fix so the model does not retry the same call blindly.
+const ACL_DENIAL_PATTERN = /windows-acl-run|grantWrite|\bWin32\b[^\n]{0,30}\b5\b|access\s+(?:is\s+)?denied|\bEACCES\b|\bEPERM\b/iu
+const APPROVAL_DENIAL_PATTERN = /approval|approve|审批|批准|permission\s+(?:request|prompt)|(?:user|host)\s+(?:denied|rejected)|denied\s+by\s+(?:the\s+)?(?:user|host)/iu
+const ACL_DENIAL_HINT = '修复提示：workspace ACL 拒绝了沙箱授权（windows-acl-run / grantWrite / Win32 5 / access denied）。可改用 --permission-mode danger-full-access，或换一个可写工作区，或检查该目录及其上级目录的 ACL。'
+const APPROVAL_DENIAL_HINT = "修复提示：本机原生渲染需要宿主审批但未获批准。可在 dsh-ppt 插件配置中设置 nativeRenderApproval: 'allow'，或在交互 profile 中运行以完成审批。"
+
+/** Actionable remediation for a renderer failure, keyed on its diagnostic text. */
+export function renderFailureHint(detail: string): string | undefined {
+  const hints: string[] = []
+  if (ACL_DENIAL_PATTERN.test(detail)) hints.push(ACL_DENIAL_HINT)
+  if (APPROVAL_DENIAL_PATTERN.test(detail)) hints.push(APPROVAL_DENIAL_HINT)
+  return hints.length === 0 ? undefined : hints.join('\n')
+}
+
+function withRenderFailureHint(message: string): string {
+  const hint = renderFailureHint(message)
+  return hint === undefined || message.includes(hint) ? message : `${message}\n${hint}`
 }
 
 async function createContactSheets(workspace: string, previews: string[], targetDir: string, signal?: AbortSignal): Promise<string[]> {
@@ -382,7 +403,7 @@ export class PptImageRuntime {
         }
       } catch (error) {
         if (signal?.aborted) throwIfAborted(signal)
-        attempts.push({ backend, capture_method: available.captureMethod, status: 'failed', message: safeErrorMessage(error) })
+        attempts.push({ backend, capture_method: available.captureMethod, status: 'failed', message: withRenderFailureHint(safeErrorMessage(error)) })
       } finally {
         // Windows can briefly hold renderer file handles, so retry the removal; only
         // untrack after it succeeds, otherwise the session registry retries on release.

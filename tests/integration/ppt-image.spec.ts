@@ -6,7 +6,7 @@ import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import PptxGenJS from 'pptxgenjs'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { PptImageRuntime } from '../../src/ppt-image.ts'
+import { PptImageRuntime, renderFailureHint } from '../../src/ppt-image.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 
@@ -47,6 +47,25 @@ describe('PPT image rendering runtime', () => {
     }
     await pptx.writeFile({ fileName: path })
     return 'artifact/deck.pptx'
+  }
+
+  function failingSubprocess(stderr: string): LocalSubprocessRuntime {
+    return {
+      resolveExecutable: async (name: string) => name,
+      spawn: () => ({
+        done: Promise.resolve({ exitCode: 1, signal: null }),
+        collected: {
+          stdout: { readFrom: () => ({ text: '', lossy: false }) },
+          stderr: { readFrom: () => ({ text: stderr, lossy: false }) },
+        },
+      }),
+    } as unknown as LocalSubprocessRuntime
+  }
+
+  function passthroughSandbox(): LocalSandboxProvider {
+    return {
+      confine: async (argv: string[]) => ({ argv, enforcement: 'full' }),
+    } as unknown as LocalSandboxProvider
   }
 
   async function fakeKeynote(exportedPages: number): Promise<{ executable: string; application: string }> {
@@ -134,6 +153,35 @@ describe('PPT image rendering runtime', () => {
     await copyFile(join(workspace.root, pptxPath), wrongExtension)
     await expect(unavailable.render(owner, workspace.root, 'artifact/deck.PPT'))
       .rejects.toMatchObject({ code: 'PPT_PATH_INVALID' })
+  })
+
+  it('maps renderer failure signatures to actionable ACL and approval hints', () => {
+    expect(renderFailureHint('windows-acl-run: grantWrite failed: Win32 5 access denied')).toContain('--permission-mode danger-full-access')
+    expect(renderFailureHint('windows-acl-run: grantWrite failed: Win32 5 access denied')).toContain('ACL')
+    expect(renderFailureHint('Error: access is denied')).toContain('--permission-mode danger-full-access')
+    expect(renderFailureHint('Error: native render approval denied by user')).toContain("nativeRenderApproval: 'allow'")
+    expect(renderFailureHint('审批被拒绝：ppt_image')).toContain('交互 profile')
+    expect(renderFailureHint('LibreOffice exited with 1: no such file')).toBeUndefined()
+  })
+
+  it('appends the fix hint to the failed attempt message without duplicating it', async () => {
+    const pptxPath = await makeDeck(1)
+    const acl = new PptImageRuntime(failingSubprocess('windows-acl-run: grantWrite failed: Win32 5 access denied'), passthroughSandbox(), resources, {
+      soffice: ['/fake/soffice'], pdftoppm: ['/fake/pdftoppm'],
+    }, [], 'linux')
+    const aclResult = await acl.render(owner, workspace.root, pptxPath, { backend: 'libreoffice' })
+    expect(aclResult.status).toBe('failed')
+    const aclMessage = aclResult.attempts[0]!.message
+    expect(aclMessage).toContain('windows-acl-run')
+    expect(aclMessage).toContain('--permission-mode danger-full-access')
+    expect(aclMessage.match(/修复提示/gu)).toHaveLength(1)
+
+    const approval = new PptImageRuntime(failingSubprocess('native render approval denied by user'), passthroughSandbox(), resources, {
+      soffice: ['/fake/soffice'], pdftoppm: ['/fake/pdftoppm'],
+    }, [], 'linux')
+    const approvalResult = await approval.render(owner, workspace.root, pptxPath, { backend: 'libreoffice' })
+    expect(approvalResult.status).toBe('failed')
+    expect(approvalResult.attempts[0]!.message).toContain("nativeRenderApproval: 'allow'")
   })
 
   it.skipIf(process.platform === 'win32')('uses macOS PowerPoint screen capture only after clean renderers and center-crops the display', async () => {

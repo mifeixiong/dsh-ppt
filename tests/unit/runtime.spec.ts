@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { apply, Config } from '../../src/index.ts'
 import { createPptRuntime } from '../../src/runtime.ts'
 
 describe('PPT runtime lifecycle', () => {
@@ -46,5 +47,37 @@ describe('PPT runtime lifecycle', () => {
     expect(runtime.toolSurface).not.toHaveProperty('office')
 
     await runtime.dispose()
+  })
+})
+
+describe('PPT native render approval policy', () => {
+  it('defaults nativeRenderApproval to ask on the frozen runtime options', async () => {
+    const runtime = createPptRuntime()
+    expect(runtime.options.nativeRenderApproval).toBe('ask')
+    expect(Object.isFrozen(runtime.options)).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('keeps an explicit allow policy on the runtime options', async () => {
+    const runtime = createPptRuntime({ nativeRenderApproval: 'allow' })
+    expect(runtime.options.nativeRenderApproval).toBe('allow')
+    await runtime.dispose()
+  })
+
+  it('validates the policy in the plugin Config and forwards it to the runtime', async () => {
+    expect(Config({}).nativeRenderApproval).toBe('ask')
+    expect(Config({ nativeRenderApproval: 'allow' }).nativeRenderApproval).toBe('allow')
+    expect(() => Config({ nativeRenderApproval: 'sometimes' as never })).toThrow()
+
+    const provided: Array<{ options: { nativeRenderApproval?: string }; dispose(): Promise<void> }> = []
+    const ctx = {
+      provide: (_name: string, value: (typeof provided)[number]) => { provided.push(value) },
+      effect: () => {},
+      get: () => undefined,
+    }
+    await apply(ctx as never, Config({ nativeRenderApproval: 'allow' }))
+    expect(provided).toHaveLength(1)
+    expect(provided[0]!.options.nativeRenderApproval).toBe('allow')
+    await provided[0]!.dispose()
   })
 })

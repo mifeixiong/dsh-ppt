@@ -9,6 +9,7 @@ import { Config as ToolTodoConfig } from '@deepseek-ai/dsh-tool-todo'
 import yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 import { Config as HeadlessConfig } from '../../src/headless.ts'
+import { Config as PptHostConfig } from '../../src/index.ts'
 
 function loadPatch(): Array<Record<string, unknown>> {
   const source = readFileSync(new URL('../../cordis.patch.yml', import.meta.url), 'utf8')
@@ -150,6 +151,15 @@ describe('PPT preset row configuration', () => {
     for (const id of ['tool-bash', 'tool-pwsh', 'tool-fs', 'tool-registry-native']) {
       expect(rows.find(row => row.id === id)).toBeUndefined()
     }
+  })
+
+  it('accepts the host plugin config and defaults nativeRenderApproval to ask', () => {
+    const hostRow = rows.find(row => row.name === '@mifeixiong/dsh-ppt')
+    expect(hostRow).toBeDefined()
+    expect(() => PptHostConfig(hostRow!.config ?? {})).not.toThrow()
+    expect(PptHostConfig(hostRow!.config ?? {})).toMatchObject({ nativeRenderApproval: 'ask' })
+    expect(PptHostConfig({ nativeRenderApproval: 'allow' }).nativeRenderApproval).toBe('allow')
+    expect(() => PptHostConfig({ nativeRenderApproval: 'sometimes' as never })).toThrow()
   })
 
   it('enables the headless rows for the dsh headless shorthand and any profile carrying the headless bundle', () => {

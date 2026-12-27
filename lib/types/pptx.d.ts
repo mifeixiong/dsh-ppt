@@ -25,7 +25,26 @@ export interface PptxPackageInspection {
     heightEmu: number;
     entries: string[];
 }
-export declare function inspectPptxPackage(data: Uint8Array, expectedPages: number): PptxPackageInspection;
+/**
+ * Hard caps applied while a PPTX archive is decompressed. A hostile or corrupt
+ * package can otherwise advertise huge uncompressed sizes and exhaust memory
+ * before any structural check gets a chance to reject it.
+ */
+export interface PptxUnzipLimits {
+    maxEntryBytes?: number;
+    maxTotalBytes?: number;
+}
+export declare const PPTX_UNZIP_LIMITS: {
+    readonly maxEntryBytes: number;
+    readonly maxTotalBytes: number;
+};
+/**
+ * Decompress a PPTX once under explicit size limits. Quality runs reuse the
+ * returned map across structural, image, and CJK checks instead of unzipping
+ * the same archive several times.
+ */
+export declare function unzipPptxPackage(data: Uint8Array, limits?: PptxUnzipLimits): Record<string, Uint8Array>;
+export declare function inspectPptxPackage(data: Uint8Array, expectedPages: number, preloaded?: Record<string, Uint8Array>): PptxPackageInspection;
 export declare function createPptx(browser: BrowserRuntime, owner: SessionOwner, workspace: string, htmlPathInput: string, outlinePathInput: string, outputPathInput: string, fallbackMode?: PptFallbackMode, signal?: AbortSignal, transitions?: SlideTransitionPlan, animations?: AnimationPlan, fontDirs?: readonly string[]): Promise<PptCreateResult>;
 export interface WriteDeckPptxOptions {
     /** The slide tree to write. Every authoring lane produces one. */

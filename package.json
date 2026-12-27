@@ -61,7 +61,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown && tsc -p tsconfig.build.json",
+    "build": "tsdown && node scripts/normalize-sourcemaps.mjs && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run tests/unit tests/contract",
     "test:unit": "vitest run tests/unit tests/contract",

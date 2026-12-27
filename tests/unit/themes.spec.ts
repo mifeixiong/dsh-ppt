@@ -258,7 +258,8 @@ describe('theme library', () => {
     })
     // Flat signal colour: no gradient, and the yellow only enters as a surface.
     expect(theme.gradients).toEqual([])
-    expect(theme.motifs).toEqual(['halftone-dots', 'square-grid', 'barcode', 'dot-matrix'])
+    expect(theme.motifs).toEqual(['halftone-dots', 'square-grid', 'barcode', 'checkerboard'])
+    expect(theme.motifs).not.toContain('dot-matrix')
     expect(theme.poster_moves.length).toBeGreaterThanOrEqual(3)
     for (const role of ['display', 'body', 'latin', 'code'] as const) {
       expect(registeredFont(theme.typography[role].family), role).toBeDefined()

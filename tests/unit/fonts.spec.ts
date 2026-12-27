@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
-  buildFontCatalog, FONT_REGISTRY, fontFallbackCandidates, fontNameKeys, fontNameMatches, installedFontsAsDiscovered,
-  matchFontName, registeredFont, resolveRegisteredFont, summarizeFontAvailability, supportsText, type DiscoveredFont,
+  buildFontCatalog, clearFontDiscoveryCache, discoverRegisteredFonts, FONT_REGISTRY, fontDiscoveryCacheStats,
+  fontFallbackCandidates, fontNameKeys, fontNameMatches, installedFontsAsDiscovered, matchFontName, registeredFont,
+  resolveRegisteredFont, summarizeFontAvailability, supportsText, type DiscoveredFont,
 } from '../../src/fonts.ts'
 import type { InstalledFontFace } from '../../src/font-files.ts'
 
@@ -173,5 +177,45 @@ describe('shared font name keys and suffix matching', () => {
     expect(fontNameMatches(registryKeys, 'Microsoft YaHei UI')).toBe(true)
     expect(fontNameMatches(registryKeys, 'Source Han Serif SC')).toBe(true)
     expect(fontNameMatches(registryKeys, 'DefinitelyNotInstalledFont')).toBe(false)
+  })
+})
+
+describe('font discovery cache', () => {
+  it('reuses a scan until the directory set or a directory mtime changes', async () => {
+    clearFontDiscoveryCache()
+    const root = await mkdtemp(join(tmpdir(), 'dsh-ppt-fonts-'))
+    try {
+      // A missing system directory keeps the test off the host's real fonts.
+      const first = await discoverRegisteredFonts([], 'linux', { systemDirs: [root] })
+      expect(first).toEqual([])
+      expect(fontDiscoveryCacheStats()).toEqual({ hits: 0, misses: 1, entries: 1 })
+
+      const second = await discoverRegisteredFonts([], 'linux', { systemDirs: [root] })
+      expect(second).toBe(first)
+      expect(fontDiscoveryCacheStats()).toEqual({ hits: 1, misses: 1, entries: 1 })
+
+      // Adding a file changes the directory mtime, which invalidates the entry.
+      await writeFile(join(root, 'notes.txt'), 'x')
+      const bumped = new Date(Date.now() + 5_000)
+      await utimes(root, bumped, bumped)
+      const third = await discoverRegisteredFonts([], 'linux', { systemDirs: [root] })
+      expect(third).toEqual([])
+      expect(fontDiscoveryCacheStats()).toEqual({ hits: 1, misses: 2, entries: 1 })
+
+      // A different directory set is a different cache entry.
+      const extra = await mkdtemp(join(tmpdir(), 'dsh-ppt-fonts-'))
+      try {
+        await discoverRegisteredFonts([extra], 'linux', { systemDirs: [root] })
+        expect(fontDiscoveryCacheStats()).toEqual({ hits: 1, misses: 3, entries: 2 })
+      } finally {
+        await rm(extra, { recursive: true, force: true })
+      }
+
+      clearFontDiscoveryCache()
+      expect(fontDiscoveryCacheStats()).toEqual({ hits: 0, misses: 0, entries: 0 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      clearFontDiscoveryCache()
+    }
   })
 })

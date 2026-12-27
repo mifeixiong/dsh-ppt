@@ -67,6 +67,14 @@ export interface SlideLeafBox {
   top: number
   right: number
   bottom: number
+  /** Computed element opacity, 0..1. Omitted leaves are treated as fully opaque. */
+  opacity?: number
+  /** `data-art-role`, when the deck declares one. */
+  role?: string
+  /** True when the leaf paints a CSS background image (gradient, repeating grid, url). */
+  backgroundImage?: boolean
+  /** `data-ppt-kind`, so full-page SVG motifs can be recognised as pattern layers. */
+  kind?: string
 }
 
 export interface SlideSize {
@@ -77,10 +85,22 @@ export interface SlideSize {
 const SLIDE_SIZE: SlideSize = { width: 1280, height: 720 }
 /** Only a leaf covering the slide on all four sides counts as a full-bleed layer. */
 const FULL_BLEED_TOLERANCE_PX = 1
+/** Decorative layers fainter than this are ghosting, not layout. */
+const GHOST_LAYER_OPACITY = 0.2
+/** A background image or SVG motif covering this share of the slide is page furniture. */
+const PATTERN_COVERAGE_RATIO = 0.9
 
 function coversWholeSlide(box: SlideLeafBox, slide: SlideSize): boolean {
   return box.left <= FULL_BLEED_TOLERANCE_PX && box.top <= FULL_BLEED_TOLERANCE_PX
     && box.right >= slide.width - FULL_BLEED_TOLERANCE_PX && box.bottom >= slide.height - FULL_BLEED_TOLERANCE_PX
+}
+
+/** Share of the slide area the leaf overlaps, clipped to the slide bounds. */
+function coverageRatio(box: SlideLeafBox, slide: SlideSize): number {
+  const width = Math.min(box.right, slide.width) - Math.max(box.left, 0)
+  const height = Math.min(box.bottom, slide.height) - Math.max(box.top, 0)
+  if (width <= 0 || height <= 0) return 0
+  return (width * height) / Math.max(1, slide.width * slide.height)
 }
 
 /**
@@ -93,7 +113,13 @@ export function occupancySilhouette(leafBoxes: readonly SlideLeafBox[], slide: S
   const cellWidth = slide.width / 4
   const cellHeight = slide.height / 4
   for (const box of leafBoxes) {
+    // Ghost decorations, frames and full-page backgrounds/grids/patterns are
+    // page furniture shared by every slide. Counting them lights all sixteen
+    // cells everywhere and makes distinct layouts look like a repeated one.
+    if ((box.opacity ?? 1) < GHOST_LAYER_OPACITY) continue
+    if (box.role === 'frame') continue
     if (coversWholeSlide(box, slide)) continue
+    if ((box.backgroundImage === true || box.kind === 'svg') && coverageRatio(box, slide) >= PATTERN_COVERAGE_RATIO) continue
     for (let row = 0; row < 4; row += 1) for (let column = 0; column < 4; column += 1) {
       const left = column * cellWidth
       const top = row * cellHeight
@@ -232,6 +258,60 @@ export class BrowserRuntime {
         roleStyles: Array<{ role: string; fontFamily: string; fontWeight: number }>
         sample: DesignPageSample
       }> = []
+      // One style, geometry and document-order snapshot per render pass. Field
+      // detection walks every text leaf up its ancestor chain; re-reading
+      // computed styles or rebuilding the order table per leaf and per ancestor
+      // turns a 60-page deck quadratic.
+      const styleCache = new Map<HTMLElement, CSSStyleDeclaration>()
+      const styleOf = (element: HTMLElement): CSSStyleDeclaration => {
+        let style = styleCache.get(element)
+        if (style === undefined) {
+          style = getComputedStyle(element)
+          styleCache.set(element, style)
+        }
+        return style
+      }
+      const rectCache = new Map<HTMLElement, DOMRect>()
+      const rectOf = (element: HTMLElement): DOMRect => {
+        let rect = rectCache.get(element)
+        if (rect === undefined) {
+          rect = element.getBoundingClientRect()
+          rectCache.set(element, rect)
+        }
+        return rect
+      }
+      const documentOrder = new Map<Element, number>()
+      for (const [index, element] of [...document.querySelectorAll('*')].entries()) documentOrder.set(element, index)
+      const childrenCache = new Map<HTMLElement, HTMLElement[]>()
+      const childrenOf = (parent: HTMLElement): HTMLElement[] => {
+        let children = childrenCache.get(parent)
+        if (children === undefined) {
+          children = [...parent.children] as HTMLElement[]
+          childrenCache.set(parent, children)
+        }
+        return children
+      }
+      const subtreeCache = new Map<HTMLElement, HTMLElement[]>()
+      const subtreeOf = (element: HTMLElement): HTMLElement[] => {
+        let subtree = subtreeCache.get(element)
+        if (subtree === undefined) {
+          subtree = [element, ...element.querySelectorAll<HTMLElement>('*')]
+          subtreeCache.set(element, subtree)
+        }
+        return subtree
+      }
+      const opacityCache = new Map<HTMLElement, number>()
+      /** Product of the element's opacity and every ancestor's, up to the slide. */
+      const effectiveOpacity = (element: HTMLElement, slide: HTMLElement): number => {
+        const cached = opacityCache.get(element)
+        if (cached !== undefined) return cached
+        const own = Number.parseFloat(styleOf(element).opacity)
+        const base = Number.isFinite(own) ? Math.max(0, Math.min(1, own)) : 1
+        const parent = element.parentElement
+        const value = parent === null || element === slide ? base : base * effectiveOpacity(parent, slide)
+        opacityCache.set(element, value)
+        return value
+      }
       const parseRotation = (value: string): number | undefined => {
         if (value === 'none') return 0
         const match = /^matrix\(([^)]*)\)$/u.exec(value)
@@ -253,16 +333,16 @@ export class BrowserRuntime {
       }
       const ancestorTransformed = (leaf: HTMLElement, slide: HTMLElement): boolean => {
         for (let parent = leaf.parentElement; parent !== null && parent !== slide; parent = parent.parentElement) {
-          if (getComputedStyle(parent).transform !== 'none') return true
+          if (styleOf(parent).transform !== 'none') return true
         }
         return false
       }
       /** Layout box before rotation; a rotated leaf's AABB is useless for PPTX placement. */
       const geometry = (leaf: HTMLElement, slideBox: DOMRect) => {
-        const style = getComputedStyle(leaf)
+        const style = styleOf(leaf)
         const rotation = parseRotation(style.transform)
         if (rotation === undefined) return undefined
-        const box = leaf.getBoundingClientRect()
+        const box = rectOf(leaf)
         if (rotation === 0) {
           return { rotation, left: box.left - slideBox.left, top: box.top - slideBox.top, right: box.right - slideBox.left, bottom: box.bottom - slideBox.top }
         }
@@ -298,15 +378,117 @@ export class BrowserRuntime {
         b: top.b * top.a + bottom.b * (1 - top.a),
         a: top.a + bottom.a * (1 - top.a),
       })
+      /** Layers fainter than this are decorative ghosting, not a field behind text. */
+      const FIELD_GHOST_OPACITY = 0.2
+      const parseHexColor = (value: string): MeasuredColor | undefined => {
+        const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(value.trim())
+        if (match === null) return undefined
+        const digits = match[1]!.length === 3 ? [...match[1]!].map(character => character + character).join('') : match[1]!
+        return {
+          r: Number.parseInt(digits.slice(0, 2), 16),
+          g: Number.parseInt(digits.slice(2, 4), 16),
+          b: Number.parseInt(digits.slice(4, 6), 16),
+          a: 1,
+        }
+      }
+      /** Paint order inside one parent: z-index, then positioned over in-flow, then DOM order. */
+      const paintRank = (element: HTMLElement, index: number): [number, number, number] => {
+        const style = styleOf(element)
+        const zIndex = style.zIndex === 'auto' ? 0 : Number.parseInt(style.zIndex, 10) || 0
+        return [zIndex, style.position === 'static' ? 0 : 1, index]
+      }
+      const paintsBelow = (left: [number, number, number], right: [number, number, number]): boolean => {
+        if (left[0] !== right[0]) return left[0] < right[0]
+        if (left[1] !== right[1]) return left[1] < right[1]
+        return left[2] < right[2]
+      }
+      /** True when the candidate covers the leaf's centre or most of its area. */
+      const coversLeaf = (candidate: HTMLElement, leaf: HTMLElement): boolean => {
+        const box = rectOf(candidate)
+        if (box.width <= 0 || box.height <= 0) return false
+        const leafBox = rectOf(leaf)
+        const centerX = (leafBox.left + leafBox.right) / 2
+        const centerY = (leafBox.top + leafBox.bottom) / 2
+        if (centerX >= box.left && centerX <= box.right && centerY >= box.top && centerY <= box.bottom) return true
+        const width = Math.min(box.right, leafBox.right) - Math.max(box.left, leafBox.left)
+        const height = Math.min(box.bottom, leafBox.bottom) - Math.max(box.top, leafBox.top)
+        const leafArea = leafBox.width * leafBox.height
+        return width > 0 && height > 0 && leafArea > 0 && (width * height) / leafArea > 0.5
+      }
+      /** A layer in the field stack; `null` marks an image or pattern whose colour is unknown. */
+      type FieldLayer = MeasuredColor | null
       /**
-       * The solid colour behind a text leaf, walking leaf → slide. A background
-       * image anywhere in the stack cannot be reduced to one colour, so the
-       * field is reported as unknown and the pure rules skip colour laws.
+       * One sibling-subtree candidate as a field layer. Low-opacity decorations
+       * (including ancestor opacity) are skipped; a solid fill is dimmed by the
+       * effective opacity; a covering background image is an unknown layer.
        */
-      const fieldBehind = (leaf: HTMLElement, slide: HTMLElement): MeasuredColor | undefined => {
-        const layers: MeasuredColor[] = []
-        for (let node: HTMLElement | null = leaf; node !== null; node = node.parentElement) {
-          const style = getComputedStyle(node)
+      const siblingLayerOf = (candidate: HTMLElement, leaf: HTMLElement, slide: HTMLElement): FieldLayer | undefined => {
+        const style = styleOf(candidate)
+        if (style.display === 'none' || style.visibility === 'hidden') return undefined
+        const opacity = effectiveOpacity(candidate, slide)
+        if (opacity < FIELD_GHOST_OPACITY) return undefined
+        if (!coversLeaf(candidate, leaf)) return undefined
+        if (style.backgroundImage !== 'none') return null
+        const color = measureColor(style.backgroundColor)
+        if (color === undefined || color.a * opacity < FIELD_GHOST_OPACITY) return undefined
+        return { ...color, a: color.a * opacity }
+      }
+      /**
+       * Sibling-subtree layers painted below `node` inside `parent`, topmost
+       * first. Only layers that can stand in for the field are kept: solid
+       * fills and covering background images (reported as unknown so lower
+       * solids are never mistaken for the field). A sibling painted after
+       * `node` would sit on top of the text, so it is not a field.
+       */
+      const siblingLayersBelow = (node: HTMLElement, parent: HTMLElement, leaf: HTMLElement, slide: HTMLElement): FieldLayer[] => {
+        const children = childrenOf(parent)
+        const nodeIndex = children.indexOf(node)
+        if (nodeIndex < 0) return []
+        const nodeRank = paintRank(node, nodeIndex)
+        const below: Array<{ rank: [number, number, number]; layer: FieldLayer }> = []
+        children.forEach((sibling, index) => {
+          if (sibling === node) return
+          if (!paintsBelow(paintRank(sibling, index), nodeRank)) return
+          // A panel often puts its fill on an inner layer below a wrapper, so
+          // the whole subtree contributes layers ranked in document order.
+          for (const candidate of subtreeOf(sibling)) {
+            const layer = siblingLayerOf(candidate, leaf, slide)
+            if (layer === undefined) continue
+            below.push({ rank: paintRank(candidate, documentOrder.get(candidate) ?? 0), layer })
+          }
+        })
+        below.sort((left, right) => right.rank[0] - left.rank[0] || right.rank[1] - left.rank[1] || right.rank[2] - left.rank[2])
+        return below.map(item => item.layer)
+      }
+      /**
+       * Composite a top-to-bottom stack. An image layer makes the field unknown
+       * unless an opaque solid above it already covers the text; the stack
+       * needs an opaque base to produce a colour.
+       */
+      const compositeLayers = (layers: FieldLayer[]): MeasuredColor | undefined => {
+        const stack: MeasuredColor[] = []
+        for (const layer of layers) {
+          if (layer === null) return undefined
+          stack.push(layer)
+          if (layer.a >= 1) {
+            let field = stack[stack.length - 1]!
+            for (let index = stack.length - 2; index >= 0; index -= 1) field = compositeColor(stack[index]!, field)
+            return field
+          }
+        }
+        return undefined
+      }
+      /** True once a layer settles the field: an unknown image, or an opaque solid base. */
+      const fieldSettled = (layers: FieldLayer[]): boolean => {
+        if (layers.length === 0) return false
+        const last = layers[layers.length - 1]!
+        return layers.some(layer => layer === null) || (last !== null && last.a >= 1)
+      }
+      /** Solid background of an element and its ancestors, used for explicit `data-art-on` targets. */
+      const ancestorField = (element: HTMLElement, slide: HTMLElement): MeasuredColor | undefined => {
+        const layers: FieldLayer[] = []
+        for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) {
+          const style = styleOf(node)
           if (style.backgroundImage !== 'none') return undefined
           const layer = measureColor(style.backgroundColor)
           if (layer !== undefined && layer.a > 0) {
@@ -315,11 +497,43 @@ export class BrowserRuntime {
           }
           if (node === slide) break
         }
-        const base = layers[layers.length - 1]
-        if (base === undefined || base.a < 1) return undefined
-        let field: MeasuredColor = base
-        for (let index = layers.length - 2; index >= 0; index -= 1) field = compositeColor(layers[index]!, field)
-        return field
+        return compositeLayers(layers)
+      }
+      /**
+       * The solid colour behind a text leaf. The stack is read top to bottom:
+       * the leaf's own fill, then at each ancestor level the sibling-subtree
+       * layers painted below the leaf's branch, then that ancestor's fill, up
+       * to the slide. Siblings let a coloured block sitting behind the text
+       * (yellow panels, ink slabs) act as its field instead of the page
+       * background. A covering background image in that stack is an unknown
+       * layer, so lower solids are never mistaken for the field; an ancestor's
+       * own image still leaves the field unknown too. `data-art-on` on the
+       * leaf overrides the search: a `#RRGGBB`/`#RGB` colour, or the
+       * `data-ppt-id` of the element whose field is behind the text.
+       */
+      const fieldBehind = (leaf: HTMLElement, slide: HTMLElement): MeasuredColor | undefined => {
+        const declared = leaf.dataset.artOn?.trim()
+        if (declared !== undefined && declared.length > 0) {
+          const declaredColor = parseHexColor(declared)
+          if (declaredColor !== undefined) return declaredColor
+          const target = [...slide.querySelectorAll<HTMLElement>('[data-ppt-id]')]
+            .find(element => element !== leaf && element.dataset.pptId === declared)
+          if (target !== undefined) return ancestorField(target, slide)
+        }
+        const layers: FieldLayer[] = []
+        for (let node: HTMLElement = leaf; ; ) {
+          const style = styleOf(node)
+          if (style.backgroundImage !== 'none') return undefined
+          const layer = measureColor(style.backgroundColor)
+          if (layer !== undefined && layer.a > 0) layers.push(layer)
+          if (fieldSettled(layers) || node === slide) break
+          const parent = node.parentElement
+          if (parent === null) break
+          layers.push(...siblingLayersBelow(node, parent, leaf, slide))
+          if (fieldSettled(layers)) break
+          node = parent
+        }
+        return compositeLayers(layers)
       }
       /**
        * Distinct line boxes of the leaf's contents. Inline runs of different
@@ -351,7 +565,7 @@ export class BrowserRuntime {
         return lines
       }
       const measureTextLeaf = (leaf: HTMLElement, slide: HTMLElement): DesignTextSample | undefined => {
-        const style = getComputedStyle(leaf)
+        const style = styleOf(leaf)
         const field = fieldBehind(leaf, slide)
         const measured = measureColor(style.color)
         // A fully transparent run is decorative; the rules cannot see it anyway.
@@ -407,7 +621,7 @@ export class BrowserRuntime {
           errors.push(`page ${slideIndex + 1}: slide box is ${slideBox.width}x${slideBox.height}, expected 1280x720`)
         }
         for (const leaf of slide.querySelectorAll<HTMLElement>('[data-ppt-id][data-ppt-kind]')) {
-          const style = getComputedStyle(leaf)
+          const style = styleOf(leaf)
           const box = geometry(leaf, slideBox)
           if (box === undefined) {
             errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} uses an unsupported transform; only pure rotate on a text leaf is allowed`)
@@ -421,7 +635,14 @@ export class BrowserRuntime {
           if (ancestorTransformed(leaf, slide)) {
             errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} has a transformed ancestor; put the rotation on the leaf itself`)
           }
-          leafBoxes.push({ left: box.left, top: box.top, right: box.right, bottom: box.bottom })
+          const leafOpacity = Number.parseFloat(style.opacity)
+          leafBoxes.push({
+            left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+            ...(Number.isFinite(leafOpacity) ? { opacity: Math.max(0, Math.min(1, leafOpacity)) } : {}),
+            ...(leaf.dataset.artRole === undefined ? {} : { role: leaf.dataset.artRole }),
+            ...(style.backgroundImage === 'none' ? {} : { backgroundImage: true }),
+            ...(leaf.dataset.pptKind === undefined ? {} : { kind: leaf.dataset.pptKind }),
+          })
           if (box.left < -1 || box.top < -1 || box.right > 1280 + 1 || box.bottom > 720 + 1) {
             errors.push(`page ${slideIndex + 1}: ${leaf.dataset.pptId} exceeds slide bounds`)
           }
@@ -443,7 +664,7 @@ export class BrowserRuntime {
           leafBoxes,
           sample: measureDesignPage(slide, slideIndex + 1),
           roleStyles: [...slide.querySelectorAll<HTMLElement>('[data-art-role]')].map(element => {
-            const style = getComputedStyle(element)
+            const style = styleOf(element)
             return {
               role: element.dataset.artRole ?? '',
               fontFamily: style.fontFamily.split(',')[0]!.trim().replace(/^['"]|['"]$/g, ''),

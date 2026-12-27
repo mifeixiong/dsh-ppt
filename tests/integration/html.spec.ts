@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -57,6 +57,13 @@ function deckHtml(extraCss = ''): string {
       <h1 class="title" data-ppt-id="title" data-ppt-kind="text" data-ppt-z="2">Validated HTML</h1>
       <p class="body" data-ppt-id="body" data-ppt-kind="text" data-ppt-z="1">A concise supporting statement.</p>
     </section></body></html>`
+}
+
+/** One-page deck on a white field for the contrast-field tests. */
+function fieldDeck(css: string, body: string): string {
+  return `<!doctype html><html><head><style>
+    html,body{margin:0}.ppt-slide{width:1280px;height:720px;position:relative;overflow:hidden;font-family:Liter;background:#FFFFFF;color:#111318}
+    ${css}</style></head><body><section class="ppt-slide" data-page="1">${body}</section></body></html>`
 }
 
 describe('HTML browser preview and layout validation', () => {
@@ -196,6 +203,193 @@ describe('HTML browser preview and layout validation', () => {
     expect(evidence.checks).toContain('refactoring-ui-laws')
     expect(evidence.findings).toContainEqual(expect.objectContaining({ code: 'RUI_CONTRAST_LOW', page: 1 }))
     expect(evidence.pages[0]).not.toHaveProperty('sample')
+  })
+
+  it('uses solid sibling panels behind text as the contrast field', async () => {
+    // Light copy on an ink slab used to be judged against the white page and
+    // reported as low contrast; the slab is its field instead.
+    const source = fieldDeck(`
+      .slab{position:absolute;top:100px;width:540px;height:280px}
+      .ink{left:60px;background:#0A0A0A}
+      .yellow{left:660px;background:#F5D400}
+      .label{position:absolute;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1}
+      .on-ink{left:100px;color:#F2F0E8}
+      .on-yellow{left:700px;color:#111318}
+    `, `
+      <div class="slab ink" data-ppt-id="ink" data-ppt-kind="shape"></div>
+      <div class="slab yellow" data-ppt-id="yellow" data-ppt-kind="shape"></div>
+      <h1 class="label on-ink" data-ppt-id="on-ink" data-ppt-kind="text">Light on ink</h1>
+      <h1 class="label on-yellow" data-ppt-id="on-yellow" data-ppt-kind="text">Ink on yellow</h1>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    expect(result.design_findings.filter(finding => finding.code === 'RUI_CONTRAST_LOW' || finding.code === 'RUI_GREY_ON_COLOR')).toEqual([])
+  })
+
+  it('reads a solid fill nested inside a wrapper sibling as the field', async () => {
+    const source = fieldDeck(`
+      .wrap{position:absolute;left:60px;top:100px;width:540px;height:280px}
+      .fill{width:100%;height:100%;background:#0A0A0A}
+      .label{position:absolute;left:100px;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1;color:#F2F0E8}
+    `, `
+      <div class="wrap" data-ppt-id="wrap" data-ppt-kind="shape"><div class="fill"></div></div>
+      <h1 class="label" data-ppt-id="label" data-ppt-kind="text">On wrapped ink</h1>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    expect(result.design_findings.filter(finding => finding.code === 'RUI_CONTRAST_LOW')).toEqual([])
+  })
+
+  it('detects grey text on a coloured sibling panel', async () => {
+    const source = fieldDeck(`
+      .yellow{position:absolute;left:60px;top:100px;width:540px;height:280px;background:#F5D400}
+      .grey{position:absolute;left:100px;top:200px;width:460px;height:60px;margin:0;font-size:20px;line-height:1.4;color:#8A8A8A}
+    `, `
+      <div class="yellow" data-ppt-id="yellow" data-ppt-kind="shape"></div>
+      <p class="grey" data-ppt-id="grey" data-ppt-kind="text">Grey copy on a yellow panel.</p>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    const grey = result.design_findings.find(finding => finding.code === 'RUI_GREY_ON_COLOR')
+    expect(grey?.message).toContain('grey is grey text on a coloured field')
+  })
+
+  it('takes the topmost solid panel by z-index and DOM order', async () => {
+    const css = (inkZ: number, yellowZ: number) => `
+      .panel{position:absolute;left:60px;top:100px;width:540px;height:280px}
+      .ink{background:#0A0A0A;z-index:${inkZ}}
+      .yellow{background:#F5D400;z-index:${yellowZ}}
+      .label{position:absolute;left:100px;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1;color:#F2F0E8;z-index:3}
+    `
+    const body = `
+      <div class="panel ink" data-ppt-id="ink" data-ppt-kind="shape"></div>
+      <div class="panel yellow" data-ppt-id="yellow" data-ppt-kind="shape"></div>
+      <h1 class="label" data-ppt-id="label" data-ppt-kind="text">Top panel</h1>
+    `
+    // Ink is earlier in DOM order but wins on z-index: light text stays legible.
+    const inkOnTop = await createHtmlDeck(browser, owner, workspace.root, outlinePath, fieldDeck(css(2, 1), body))
+    expect(inkOnTop.design_findings.find(finding => finding.code === 'RUI_CONTRAST_LOW')).toBeUndefined()
+    // Yellow on top of ink: light text on yellow fails the contrast floor.
+    const yellowOnTop = await createHtmlDeck(browser, owner, workspace.root, outlinePath, fieldDeck(css(1, 2), body))
+    expect(yellowOnTop.design_findings.find(finding => finding.code === 'RUI_CONTRAST_LOW')?.message).toContain('label')
+  })
+
+  it('honours an explicit data-art-on colour or element id as the field', async () => {
+    const source = fieldDeck(`
+      .ink{position:absolute;left:60px;top:100px;width:540px;height:280px;background:#0A0A0A}
+      .label{position:absolute;left:700px;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1;color:#F2F0E8}
+      .declared{position:absolute;left:700px;top:400px;width:460px;height:60px;margin:0;font-size:20px;line-height:1.4;color:#8A8A8A}
+    `, `
+      <div class="ink" data-ppt-id="ink" data-ppt-kind="shape"></div>
+      <h1 class="label" data-ppt-id="by-id" data-ppt-kind="text" data-art-on="ink">Named panel</h1>
+      <p class="declared" data-ppt-id="by-hex" data-ppt-kind="text" data-art-on="#F5D400">Grey copy on a declared yellow field.</p>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    // The named panel does not overlap the text, so only data-art-on can find it.
+    expect(result.design_findings.find(finding => finding.code === 'RUI_CONTRAST_LOW')?.message ?? '').not.toContain('by-id')
+    expect(result.design_findings.find(finding => finding.code === 'RUI_GREY_ON_COLOR')?.message).toContain('by-hex')
+  })
+
+  it('treats a covering gradient sibling as an unknown field and ignores low-opacity panels', async () => {
+    const source = fieldDeck(`
+      .gradient{position:absolute;left:60px;top:100px;width:540px;height:280px;background-image:linear-gradient(90deg,#0A0A0A,#1B1B1B)}
+      .ghost{position:absolute;left:660px;top:100px;width:540px;height:280px;background:#0A0A0A;opacity:0.1}
+      .label{position:absolute;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1;color:#F2F0E8}
+      .over-gradient{left:100px}
+      .over-ghost{left:700px}
+    `, `
+      <div class="gradient" data-ppt-id="gradient" data-ppt-kind="shape"></div>
+      <div class="ghost" data-ppt-id="ghost" data-ppt-kind="shape"></div>
+      <h1 class="label over-gradient" data-ppt-id="over-gradient" data-ppt-kind="text">Light on a gradient</h1>
+      <h1 class="label over-ghost" data-ppt-id="over-ghost" data-ppt-kind="text">Light on a ghost</h1>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    // The gradient makes the field unknown, so colour laws are skipped for that
+    // copy; the ghost panel is ignored and the white page remains the field.
+    const contrast = result.design_findings.find(finding => finding.code === 'RUI_CONTRAST_LOW')
+    expect(contrast?.message).toContain('over-ghost')
+    expect(contrast?.message ?? '').not.toContain('over-gradient')
+  })
+
+  it('reports an unknown field when a gradient sibling covers a solid panel', async () => {
+    const source = fieldDeck(`
+      .yellow{position:absolute;left:60px;top:100px;width:540px;height:280px;background:#F5D400}
+      .gradient{position:absolute;left:60px;top:100px;width:540px;height:280px;background-image:linear-gradient(90deg,#0A0A0A,#1B1B1B)}
+      .grey{position:absolute;left:100px;top:200px;width:460px;height:60px;margin:0;font-size:20px;line-height:1.4;color:#8A8A8A;z-index:3}
+    `, `
+      <div class="yellow" data-ppt-id="yellow" data-ppt-kind="shape"></div>
+      <div class="gradient" data-ppt-id="gradient" data-ppt-kind="shape"></div>
+      <p class="grey" data-ppt-id="grey" data-ppt-kind="text">Grey copy over a gradient panel.</p>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    // The gradient sits above the yellow panel, so the field is unknown: neither
+    // the lower yellow field nor the white page may be used for colour laws.
+    expect(result.design_findings.filter(finding => finding.code === 'RUI_CONTRAST_LOW' || finding.code === 'RUI_GREY_ON_COLOR')).toEqual([])
+  })
+
+  it('ignores sibling panels dimmed by an ancestor opacity below 0.2', async () => {
+    const source = fieldDeck(`
+      .wrap{position:absolute;left:60px;top:100px;width:540px;height:280px;opacity:0.1}
+      .fill{width:100%;height:100%;background:#0A0A0A}
+      .label{position:absolute;left:100px;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1;color:#F2F0E8}
+    `, `
+      <div class="wrap" data-ppt-id="wrap" data-ppt-kind="shape"><div class="fill"></div></div>
+      <h1 class="label" data-ppt-id="label" data-ppt-kind="text">On a ghost wrapper</h1>
+    `)
+    const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, source)
+    // The wrapper's opacity dims the ink fill to a ghost, so the white page is
+    // the field and the light copy is still reported.
+    expect(result.design_findings.find(finding => finding.code === 'RUI_CONTRAST_LOW')?.message).toContain('label')
+  })
+
+  it('keeps full-page grids, frames and ghost layers out of the occupancy silhouette', async () => {
+    const source = `<!doctype html><html><head><style>
+      html,body{margin:0}.ppt-slide{width:1280px;height:720px;position:relative;overflow:hidden;font-family:Liter;background:#FFFFFF}
+      .grid{position:absolute;left:8px;top:8px;width:1264px;height:704px;opacity:0.6;background-image:repeating-linear-gradient(0deg,#000 0 1px,transparent 1px 40px),repeating-linear-gradient(90deg,#000 0 1px,transparent 1px 40px)}
+      .motif{position:absolute;left:0;top:0;width:1264px;height:704px}
+      .frame{position:absolute;left:100px;top:100px;width:1080px;height:520px;border:1px solid #111}
+      .ghost{position:absolute;left:800px;top:400px;width:320px;height:220px;background:#F5D400;opacity:0.1}
+      .block{position:absolute;left:100px;top:60px;width:200px;height:80px;background:#0A0A0A}
+    </style></head><body><section class="ppt-slide" data-page="1">
+      <div class="grid" data-ppt-id="grid" data-ppt-kind="shape"></div>
+      <svg class="motif" data-ppt-id="motif" data-ppt-kind="svg" viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="100" fill="none"/></svg>
+      <div class="frame" data-ppt-id="frame" data-ppt-kind="shape" data-art-role="frame"></div>
+      <div class="ghost" data-ppt-id="ghost" data-ppt-kind="shape"></div>
+      <div class="block" data-ppt-id="block" data-ppt-kind="shape"></div>
+    </section></body></html>`
+    const target = join(workspace.root, 'ppt-output', 'occupancy.html')
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, source)
+    const rendered = await browser.renderHtmlPreview(owner, workspace.root, target, 'ppt-output/preview-occupancy', 1, ['Liter'])
+    // Only the content block in the top-left cell survives the page furniture.
+    expect(rendered.designPages[0]!.occupancy).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  })
+
+  it('resolves sibling fields independently on each page of a multi-page deck', async () => {
+    const source = `<!doctype html><html><head><style>
+      html,body{margin:0}.ppt-slide{width:1280px;height:720px;position:relative;overflow:hidden;font-family:Liter;background:#FFFFFF}
+      .panel{position:absolute;left:60px;top:100px;width:540px;height:280px}
+      .ink{background:#0A0A0A}
+      .yellow{background:#F5D400}
+      .label{position:absolute;left:100px;top:200px;width:460px;height:70px;margin:0;font-size:44px;line-height:1.1}
+      .on-ink{color:#F2F0E8}
+      .on-yellow{color:#111318}
+    </style></head><body>
+      <section class="ppt-slide" data-page="1">
+        <div class="panel ink" data-ppt-id="ink-1" data-ppt-kind="shape"></div>
+        <h1 class="label on-ink" data-ppt-id="label-1" data-ppt-kind="text">Page one</h1>
+      </section>
+      <section class="ppt-slide" data-page="2">
+        <div class="panel yellow" data-ppt-id="yellow-2" data-ppt-kind="shape"></div>
+        <h1 class="label on-yellow" data-ppt-id="label-2" data-ppt-kind="text">Page two</h1>
+      </section>
+    </body></html>`
+    const target = join(workspace.root, 'ppt-output', 'fields.html')
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, source)
+    const rendered = await browser.renderHtmlPreview(owner, workspace.root, target, 'ppt-output/preview-fields', 2, ['Liter'])
+    // Per-pass style and order caches must not leak one page's panel onto another.
+    expect(rendered.designPages.map(page => page.sample.texts[0]?.background)).toEqual([
+      { r: 10, g: 10, b: 10 },
+      { r: 245, g: 212, b: 0 },
+    ])
   })
 
   it('escalates Refactoring UI warnings under strict_design even without a design plan', async () => {

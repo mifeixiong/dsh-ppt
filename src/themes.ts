@@ -1519,7 +1519,7 @@ export const PPT_THEMES: readonly PptTheme[] = [
       'Poster C — barcode footer: a 160px figure top-left, three 12px coordinate labels down the right edge, and a barcode strip along the bottom 72px.',
       'Poster D — stencil stack: three lines of 64-96px type overlapping a square-grid field and a checkerboard band, with one arrow pointing into the number.',
     ],
-    motifs: ['halftone-dots', 'square-grid', 'barcode', 'dot-matrix'],
+    motifs: ['halftone-dots', 'square-grid', 'barcode', 'checkerboard'],
     signature: '三层叠印：L1 纸白底 + 1px 网格与定位十字；L2 信号黄块面 + 黄黑双色调照片与半调/棋盘格条带；L3 裁切超大标题、240px 索引数字、12-16px 坐标微标签、箭头与条码。',
     composition_cycle: ['hero', 'editorial-split', 'asymmetric-split', 'process', 'layered', 'data-focus', 'quote', 'full-bleed', 'closing'],
     background_cycle: ['base', 'base', 'inverse', 'base', 'base', 'base', 'inverse', 'base', 'inverse', 'base', 'accent'],

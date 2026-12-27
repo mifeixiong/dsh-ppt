@@ -7,6 +7,8 @@ import { PythonRuntime } from './python.ts';
 import { ImageSearchRuntime } from './image-search.ts';
 import { QualityRuntime } from './quality.ts';
 import { PptImageRuntime } from './ppt-image.ts';
+/** Whether ppt_image asks the host before launching a native renderer. */
+export type NativeRenderApproval = 'ask' | 'allow';
 export interface PptRuntimeOptions {
     context?: Context;
     workspaceRoot?: string;
@@ -14,6 +16,8 @@ export interface PptRuntimeOptions {
     pythonExecutable?: string;
     browserExecutable?: string;
     fontDirs?: readonly string[];
+    /** Host approval policy for native Keynote/PowerPoint automation; defaults to 'ask'. */
+    nativeRenderApproval?: NativeRenderApproval;
 }
 /**
  * The inherited office document lane, as seen by the preset's surface audit.

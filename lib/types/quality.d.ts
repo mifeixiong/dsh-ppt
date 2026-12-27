@@ -101,6 +101,24 @@ export declare const visualReviewSchema: z.ZodObject<{
     completed_at: z.ZodOptional<z.ZodISODateTime>;
 }, z.core.$strict>;
 /**
+ * Human- and model-readable shape of visual-review.json. The apply step's
+ * errors repeat it so a caller that only sees the message can still author a
+ * valid review without reading this module.
+ */
+export declare const VISUAL_REVIEW_SCHEMA_DESCRIPTION: string;
+/** A schema-valid starter document for visual-review.json. */
+export declare function visualReviewTemplate(checklist?: readonly string[]): VisualReviewDocument;
+/** True for an unfinished starter review (the template shape), which is not worth archiving. */
+export declare function isTemplateVisualReview(value: unknown): boolean;
+/**
+ * Keep the last authored review before a quality pass resets visual-review.json.
+ * Template-shaped placeholders are ignored; a malformed document is archived
+ * verbatim so a human can still recover it.
+ */
+export declare function archiveVisualReview(reviewPath: string, previousPath?: string): Promise<boolean>;
+/** Cap on concurrent per-page image analyses so large decks do not fan out unboundedly. */
+export declare const PAGE_ANALYSIS_CONCURRENCY = 4;
+/**
  * Build the model-review checklist. `artDirectionReviewChecklist` caps its own output,
  * so when a plan has more pages than the returned items cover, append an explicit note
  * telling the reviewer how many items were omitted rather than truncating silently.

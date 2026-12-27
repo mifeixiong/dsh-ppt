@@ -41,6 +41,14 @@ export interface SlideLeafBox {
     top: number;
     right: number;
     bottom: number;
+    /** Computed element opacity, 0..1. Omitted leaves are treated as fully opaque. */
+    opacity?: number;
+    /** `data-art-role`, when the deck declares one. */
+    role?: string;
+    /** True when the leaf paints a CSS background image (gradient, repeating grid, url). */
+    backgroundImage?: boolean;
+    /** `data-ppt-kind`, so full-page SVG motifs can be recognised as pattern layers. */
+    kind?: string;
 }
 export interface SlideSize {
     width: number;

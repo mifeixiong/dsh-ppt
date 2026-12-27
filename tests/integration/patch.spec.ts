@@ -1,9 +1,12 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import PptxGenJS from 'pptxgenjs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
 import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
+import { applyElementEdits } from '../../src/element-edit.ts'
+import { PptError } from '../../src/errors.ts'
 import { QualityRuntime } from '../../src/quality.ts'
 import { createPptx } from '../../src/pptx.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
@@ -11,6 +14,7 @@ import { apply as applyTools } from '../../src/tools.ts'
 import { createPptxFromSvg } from '../../src/svg-lane.ts'
 import { splicePptxPages } from '../../src/patch.ts'
 import { writePptOutline } from '../../src/outline.ts'
+import { readZipDirectory } from '../../src/zip.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 
 const DECK = [
@@ -412,5 +416,156 @@ describe('splicePptxPages media handling', () => {
     )
     expect(() => splicePptxPages(packageOf(target), packageOf(reference), [2]))
       .toThrowError(/media part it does not ship/u)
+  })
+})
+
+async function editableDeck(): Promise<Uint8Array> {
+  const pptx = new PptxGenJS()
+  pptx.layout = 'LAYOUT_WIDE'
+  const slide = pptx.addSlide()
+  slide.addText([
+    { text: 'Hello ', options: { bold: true, color: '112233', fontSize: 24 } },
+    { text: 'World', options: { italic: true, color: '445566', fontSize: 20 } },
+  ], { x: 1, y: 1, w: 4, h: 1, objectName: 'title', color: '112233', fontFace: 'Arial' })
+  slide.addText('Alpha', { x: 1, y: 3, w: 4, h: 1, objectName: 'body' })
+  slide.addShape(pptx.ShapeType.rect, {
+    x: 1, y: 4.5, w: 2, h: 0.8, objectName: 'box',
+    fill: { color: 'AABBCC' }, line: { color: '102030', width: 1 },
+  } as never)
+  const second = pptx.addSlide()
+  second.addText('Second page', { x: 1, y: 1, w: 4, h: 1, objectName: 'second' })
+  const written = await pptx.write({ outputType: 'uint8array' })
+  if (!(written instanceof Uint8Array)) throw new Error('pptxgenjs did not return bytes')
+  return written
+}
+
+/** Slice the `<p:sp>` carrying `name`; the minimal test decks only have flat shapes. */
+function namedShape(slideXml: string, name: string): string {
+  const marker = `name="${name}"`
+  const markerIndex = slideXml.indexOf(marker)
+  if (markerIndex < 0) throw new Error(`no shape named ${name}`)
+  const start = slideXml.lastIndexOf('<p:sp>', markerIndex)
+  const close = slideXml.indexOf('</p:sp>', markerIndex)
+  if (start < 0 || close < 0) throw new Error(`shape ${name} is not a complete p:sp`)
+  return slideXml.slice(start, close + '</p:sp>'.length)
+}
+
+describe('applyElementEdits in-place element edits', () => {
+  it('rewrites only the edited slide and keeps hand edits and every other zip entry byte-identical', async () => {
+    const original = await editableDeck()
+    const files = unzipSync(original)
+    const slide1 = strFromU8(files['ppt/slides/slide1.xml']!)
+      .replace('<a:t>Alpha</a:t>', '<a:t>Hand-edited body</a:t>')
+      .replace('<a:ln w="12700">', '<a:ln w="25400">')
+    files['ppt/slides/slide1.xml'] = strToU8(slide1)
+    const deck = zipSync(files)
+
+    const beforeEntries = new Map(readZipDirectory(deck).entries.map(entry => [entry.name, entry]))
+    const result = applyElementEdits(deck, [{ page: 1, id: 'title', text: 'Revised title' }])
+
+    expect(result.updated_pages).toEqual([1])
+    expect(result.edits_applied).toBe(1)
+    expect(result.changes).toEqual([{ page: 1, id: 'title', fields: ['text'] }])
+    expect(result.warnings).toEqual([])
+
+    const afterFiles = unzipSync(result.bytes)
+    const afterEntries = new Map(readZipDirectory(result.bytes).entries.map(entry => [entry.name, entry]))
+    for (const [name, entry] of beforeEntries) {
+      if (name === 'ppt/slides/slide1.xml') continue
+      // Untouched entries keep their exact local header and compressed payload.
+      expect(afterEntries.get(name)?.header).toEqual(entry.header)
+      expect(afterFiles[name]).toEqual(files[name])
+    }
+    const revisedSlide = strFromU8(afterFiles['ppt/slides/slide1.xml']!)
+    expect(namedShape(revisedSlide, 'title')).toContain('<a:t>Revised title</a:t>')
+    expect(namedShape(revisedSlide, 'body')).toContain('Hand-edited body')
+    expect(namedShape(revisedSlide, 'box')).toContain('<a:ln w="25400">')
+    expect(strFromU8(afterFiles['ppt/slides/slide2.xml']!)).toBe(strFromU8(files['ppt/slides/slide2.xml']!))
+  })
+
+  it('applies text, replace, fill, text_color and move/resize edits across pages', async () => {
+    const deck = await editableDeck()
+    const result = applyElementEdits(deck, [
+      {
+        page: 1, id: 'title', text: 'Updated <title>\nLine two', fill: '#654321',
+        text_color: '#334455', x: 100, y: 60, w: 800, h: 120,
+      },
+      { page: 1, id: 'body', replace: { find: 'Alpha', with: 'Omega' } },
+      { page: 1, id: 'box', fill: '#00aa55' },
+      { page: 2, id: 'second', replace: { find: 'Second', with: 'Edited' } },
+    ])
+    expect(result.updated_pages).toEqual([1, 2])
+    expect(result.edits_applied).toBe(4)
+    expect(result.changes).toEqual([
+      { page: 1, id: 'title', fields: ['text', 'fill', 'text_color', 'x', 'y', 'w', 'h'] },
+      { page: 1, id: 'body', fields: ['replace'] },
+      { page: 1, id: 'box', fields: ['fill'] },
+      { page: 2, id: 'second', fields: ['replace'] },
+    ])
+    expect(result.warnings).toEqual([])
+
+    const files = unzipSync(result.bytes)
+    const slide1 = strFromU8(files['ppt/slides/slide1.xml']!)
+    const title = namedShape(slide1, 'title')
+    expect(title).toContain('<a:t>Updated &lt;title&gt;</a:t>')
+    expect(title).toContain('<a:t>Line two</a:t>')
+    expect(title).toContain('<a:solidFill><a:srgbClr val="654321"/></a:solidFill>')
+    expect(title).toContain('<a:srgbClr val="334455"/>')
+    expect(title).toContain('<a:off x="952500" y="571500"/>')
+    expect(title).toContain('<a:ext cx="7620000" cy="1143000"/>')
+    expect(namedShape(slide1, 'body')).toContain('<a:t>Omega</a:t>')
+    expect(namedShape(slide1, 'box')).toContain('<a:srgbClr val="00AA55"/>')
+    expect(strFromU8(files['ppt/slides/slide2.xml']!)).toContain('<a:t>Edited page</a:t>')
+  })
+
+  it('ignores grouped shapes and keeps alpha when recolouring scheme-coloured runs', async () => {
+    const files = unzipSync(await editableDeck())
+    let slide1 = strFromU8(files['ppt/slides/slide1.xml']!)
+    const body = namedShape(slide1, 'body')
+    slide1 = slide1.replace(body, `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="99" name="group"/></p:nvGrpSpPr><p:grpSpPr/>${body}</p:grpSp>`)
+    slide1 = slide1.replace(
+      '<a:solidFill><a:srgbClr val="112233"/></a:solidFill>',
+      '<a:solidFill><a:schemeClr val="accent1"><a:alpha val="40000"/></a:schemeClr></a:solidFill>',
+    )
+    files['ppt/slides/slide1.xml'] = strToU8(slide1)
+    const deck = zipSync(files)
+
+    const result = applyElementEdits(deck, [{ page: 1, id: 'title', text_color: '#334455' }])
+    expect(result.changes).toEqual([{ page: 1, id: 'title', fields: ['text_color'] }])
+    const title = namedShape(strFromU8(unzipSync(result.bytes)['ppt/slides/slide1.xml']!), 'title')
+    expect(title).not.toContain('schemeClr')
+    expect(title).toContain('<a:srgbClr val="334455"><a:alpha val="40000"/></a:srgbClr>')
+
+    // The top-level box is still editable and the grouped body stays untouched.
+    const boxResult = applyElementEdits(deck, [{ page: 1, id: 'box', fill: '#00aa55' }])
+    expect(boxResult.changes).toEqual([{ page: 1, id: 'box', fields: ['fill'] }])
+    const boxSlide = strFromU8(unzipSync(boxResult.bytes)['ppt/slides/slide1.xml']!)
+    expect(namedShape(boxSlide, 'body')).toBe(body)
+
+    expect(() => applyElementEdits(deck, [{ page: 1, id: 'body', text: 'x' }])).toThrowError(PptError)
+    try {
+      applyElementEdits(deck, [{ page: 1, id: 'body', x: 10 }])
+    } catch (error) {
+      expect(error).toBeInstanceOf(PptError)
+      expect((error as PptError).code).toBe('PPT_UPDATE_ELEMENT_NOT_FOUND')
+    }
+  })
+
+  it('throws PPT_UPDATE_ELEMENT_NOT_FOUND for a missing shape and only warns for a missing replace literal', async () => {
+    const deck = await editableDeck()
+    expect(() => applyElementEdits(deck, [{ page: 1, id: 'ghost', text: 'x' }])).toThrowError(PptError)
+    try {
+      applyElementEdits(deck, [{ page: 1, id: 'ghost', text: 'x' }])
+    } catch (error) {
+      expect(error).toBeInstanceOf(PptError)
+      expect((error as PptError).code).toBe('PPT_UPDATE_ELEMENT_NOT_FOUND')
+    }
+    const result = applyElementEdits(deck, [{ page: 1, id: 'body', replace: { find: 'Not there', with: 'x' } }])
+    expect(result.updated_pages).toEqual([])
+    expect(result.edits_applied).toBe(0)
+    expect(result.changes).toEqual([])
+    expect(result.warnings).toHaveLength(1)
+    expect(result.warnings[0]).toContain('was not found')
+    expect(result.bytes).toBe(deck)
   })
 })

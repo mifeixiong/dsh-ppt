@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zipSync } from 'fflate'
 import type { ArtDirection } from '../../src/art-direction.ts'
 import { pptxBaseName } from '../../src/ppt-image.ts'
+import { PPTX_UNZIP_LIMITS, unzipPptxPackage } from '../../src/pptx.ts'
 import {
-  buildReviewChecklist, computeOverallStatus, fontconfigDocument, VISUAL_REVIEW_CHECKLIST_LIMIT,
-  visualReviewSchema, type QualityLayerStatus,
+  archiveVisualReview, buildReviewChecklist, computeOverallStatus, fontconfigDocument, isTemplateVisualReview,
+  PAGE_ANALYSIS_CONCURRENCY,
+  VISUAL_REVIEW_CHECKLIST_LIMIT, VISUAL_REVIEW_SCHEMA_DESCRIPTION, visualReviewSchema, visualReviewTemplate,
+  type QualityLayerStatus,
 } from '../../src/quality.ts'
 import { MINIMAL_ART_DIRECTION } from '../fixtures/minimal-art-direction.ts'
 
@@ -65,5 +72,68 @@ describe('quality overall status', () => {
     expect(pptxBaseName('artifact/DECK.PPTX')).toBe('DECK')
     expect(pptxBaseName('artifact/deck.Pptx')).toBe('deck')
     expect(pptxBaseName('artifact/deck.pptx')).toBe('deck')
+  })
+
+  it('exports a schema-valid visual review template and a discoverable schema description', () => {
+    const template = visualReviewTemplate()
+    expect(template).toMatchObject({ version: 1, status: 'not_performed', reviewed_assets: [], findings: [] })
+    expect(template.checklist.length).toBeGreaterThan(0)
+    expect(visualReviewSchema.safeParse(template).success).toBe(true)
+    const custom = visualReviewTemplate(['check one', 'check two'])
+    expect(custom.checklist).toEqual(['check one', 'check two'])
+    expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain('visual-review.template.json')
+    for (const status of ['passed', 'failed', 'not_performed', 'not_available']) {
+      expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain(status)
+    }
+    expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain('"severity":"warning"|"error"')
+    expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain('"message":string')
+    expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain('render_status')
+    expect(VISUAL_REVIEW_SCHEMA_DESCRIPTION).toContain('non-empty reviewed_assets')
+  })
+
+  it('archives a prior authored review but ignores template placeholders', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-ppt-review-'))
+    try {
+      const reviewPath = join(directory, 'visual-review.json')
+      const previousPath = join(directory, 'visual-review.previous.json')
+      expect(isTemplateVisualReview(visualReviewTemplate())).toBe(true)
+      expect(isTemplateVisualReview({ status: 'passed', reviewed_assets: [], findings: [] })).toBe(false)
+      expect(await archiveVisualReview(reviewPath)).toBe(false)
+
+      await writeFile(reviewPath, JSON.stringify(visualReviewTemplate(['check one'])))
+      expect(await archiveVisualReview(reviewPath)).toBe(false)
+      await expect(access(previousPath)).rejects.toBeTruthy()
+
+      const authored = JSON.stringify({
+        version: 1, status: 'failed', checklist: [], reviewed_assets: [],
+        findings: [{ page: 1, severity: 'error', message: 'title clipped' }],
+      })
+      await writeFile(reviewPath, authored)
+      expect(await archiveVisualReview(reviewPath)).toBe(true)
+      expect(await readFile(previousPath, 'utf8')).toBe(authored)
+
+      // A malformed document is archived verbatim rather than silently lost.
+      await writeFile(reviewPath, '{broken')
+      expect(await archiveVisualReview(reviewPath)).toBe(true)
+      expect(await readFile(previousPath, 'utf8')).toBe('{broken')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('caps PPTX extraction by entry and total size before decompressing', () => {
+    expect(PPTX_UNZIP_LIMITS.maxEntryBytes).toBe(64 * 1024 * 1024)
+    expect(PPTX_UNZIP_LIMITS.maxTotalBytes).toBe(256 * 1024 * 1024)
+    const oversizedEntry = zipSync({ 'a.bin': new Uint8Array(200) })
+    expect(() => unzipPptxPackage(oversizedEntry, { maxEntryBytes: 100 }))
+      .toThrowError(/exceeds extraction limits/u)
+    const oversizedTotal = zipSync({ 'a.bin': new Uint8Array(80), 'b.bin': new Uint8Array(80) })
+    expect(() => unzipPptxPackage(oversizedTotal, { maxEntryBytes: 100, maxTotalBytes: 100 }))
+      .toThrowError(/uncompressed total/u)
+    expect(Object.keys(unzipPptxPackage(oversizedEntry, { maxEntryBytes: 200 }))).toEqual(['a.bin'])
+  })
+
+  it('bounds per-page image analysis concurrency', () => {
+    expect(PAGE_ANALYSIS_CONCURRENCY).toBe(4)
   })
 })

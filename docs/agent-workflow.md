@@ -32,10 +32,10 @@
 | `ppt_fonts` | 查询字体：默认 `scope=registry` 返回插件批准注册表与推荐；`scope=installed` 额外返回本机全部已安装字体面（PANOSE、字距族、字符集、字重、字形数、嵌入许可，CJK 覆盖按 U+3400–U+9FFF 统计，默认最多 200 个、可用 `limit` 调到 2000）。**它不是纯只读工具**：带 `install_path` 且未设 `dry_run: true` 时会把字体文件安装到当前用户字体目录（Windows 还会写 HKCU 注册表） |
 | `ppt_themes` | 只读查询内置主题库：无参数调用返回目录；带 `theme_id` 时只返回该主题的完整配方（配色、排印规则、签名手法、海报排印方案、生成式纹样、禁用习惯、素材处理、渐变），不再附带全量目录；`page_types` 返回按页型展开的逐页视觉方案（构图、疏密、底色角色、标题处理、帧策略、具体色值、可选渐变与 poster_move）；`motif_id` 返回生成的 SVG 纹样。`motif_id` 与 `page_types` 互斥 |
 | `ppt_outline` | 校验大纲与 Art Direction，原子生成 `outline.json` 与 `design-plan.json`；给了 `theme_id` 时同时校验主题一致性 |
-| `html_create` | 校验 HTML，支持 `html` 或同目录 `draft_path`，写入 `deck.html` 与逐页预览 |
-| `ppt_create` | 转换 HTML 或 SVG 设计稿；出稿恰好需要一个源。也负责 `finalize_visual_review=true` |
-| `ppt_image` | 用真实渲染器打开 PPTX，输出逐页 PNG 与联系表，并可刷新机器质量报告 |
-| `ppt_update` | 用修订后的 `html_path` 或 `svg_path` 更新指定页，局部修改保留未改页的原始字节 |
+| `html_create` | 校验 HTML（含 `data-art-*` 契约：页面级属性、`visual-anchor` 文本叶与面积、`frame`、`data-art-on` 显式底色），支持 `html` 或同目录 `draft_path`，写入 `deck.html` 与逐页预览 |
+| `ppt_create` | 转换 HTML 或 SVG 设计稿；出稿恰好需要一个源。写 `report.json` 与 `visual-review.template.json`；HTML 车道还写起步 `visual-review.json`（重置前把已有非模板审稿归档为 `visual-review.previous.json`），SVG 车道不写也不重置 `visual-review.json`。`overwrite` 默认 false（目标已存在时以 `PPT_OUTPUT_EXISTS` 拒绝）；`overwrite=true` 先在临时文件里构建并在本机可用质量层上校验（结构层必须通过；渲染 / 自动视觉层可为 `not_available`），通过后把 PPTX、`report.json` 与 HTML 车道 `visual-review.json`（及归档）作为一个事务原子提交，失败逆序回滚并恢复既有 `preview/pptx`、联系表、高风险页与模板，成功才清理备份；也负责 `finalize_visual_review=true`（与 `effects` 互斥） |
+| `ppt_image` | 用真实渲染器打开 PPTX，输出逐页 PNG 与联系表；`refresh_quality=true` 时重算机器质量报告并刷新 `visual-review.template.json`（HTML 车道同时写起步 `visual-review.json`）。原生渲染审批由配置 `nativeRenderApproval` 控制（默认 `ask`，`allow` 直接放行）；失败信息会附带 ACL / 审批修复提示 |
+| `ppt_update` | 两种模式：`element_edits` 原地编辑现有 PPTX 元素（`mode=element-edit`，不重建参考稿，只重写改动页，`visual-review.json` 不被重置）；或 `pages` + 修订后的 `html_path` / `svg_path` 整页重排（`mode=patch` / `full`） |
 
 文档车道（来源是 `dsh-office-tools`，宿主挂载它时才出现；插件只允许、不自己注册）:
 
@@ -47,11 +47,11 @@
 
 车道边界：`ppt_create` 在 PPT 模式里永远是本插件的出稿管线（同名工具被预设作用域遮蔽），office 的 `ppt_create` 只在其他预设里可用；`ppt_read` 读的是既有文件的文字与几何，不是渲染证据，视觉判断仍以 `ppt_image` 为准。车道缺席时（headless、或 profile 没挂 office bundle）不要声称能写 docx/xlsx。
 
-headless 组合说明：`dsh --profile headless` 保留 DSH 的 stock headless runner（stdin、`--json`、`--session-id`、权限/审批选项、`--add-dir`、输出与退出码由它负责）。PPT 组合由 `cordis.patch.yml` 的 headless-only 行提供：persona、`ask_user_question`、`tool-todo` / `tool-web` 配置在 host 面，`ppt-tools` 由 `@mifeixiong/dsh-ppt/headless` 桥接行在每个顶层 Agent 作用域挂载并校验；会话不记录 agent preset，所以 `--session-id` 可以续跑。headless 工具面为 23 项核心工具，没有 Office 文档车道。
+headless 组合说明：`dsh --profile headless` 保留 DSH 的 stock headless runner（stdin、`--json`、`--session-id`、权限/审批选项、`--add-dir`、输出与退出码由它负责）。PPT 组合由 `cordis.patch.yml` 的 headless-only 行提供：persona、`ask_user_question`、`tool-todo` / `tool-web` 配置在 host 面，`ppt-tools` 由 `@mifeixiong/dsh-ppt/headless` 桥接行在每个顶层 Agent 作用域挂载并校验；会话不记录 agent preset，所以 `--session-id` 可以续跑。headless 工具面为 23 项核心工具，没有 Office 文档车道。headless / CI 要放行 `ppt_image` 的原生 Keynote / PowerPoint 渲染，需在 profile 的 `ppt` 行 config 设 `nativeRenderApproval: allow`（默认 `ask` 会逐次请求宿主审批）；被 ACL 拒绝时按 `ppt_image` 返回的修复提示改用 `--permission-mode danger-full-access`、可写工作区或检查目录 ACL。
 
 ### 0.1 默认使用 HTML 设计稿
 
-逐页选择视觉锚点与本地资产，按大纲和 Art Direction 写 HTML，然后校验预览、转 PPTX、审看成品。
+逐页选择视觉锚点与本地资产，按大纲和 Art Direction 写 HTML（逐页带 `data-art-composition` / `data-art-density` / `data-art-background`，锚点用 `data-art-role="visual-anchor"` 标在文本叶上，框用 `data-art-role="frame"`；需要显式指定文字底色时用 `data-art-on`，见 2.3 的 HTML 契约），然后校验预览、转 PPTX、审看成品。
 
 ### 0.2 SVG 设计稿
 
@@ -144,7 +144,7 @@ ppt-output/_staging/<topic>/
 
 两类海报效果会原样进入 PPTX，可放心使用：短标签/单词的纯旋转（`transform:rotate(-8deg..8deg)`，原点居中，禁止 scale/skew/translate，每套 deck ≤2 处，正文不转）；低透明度中英文叠字（`opacity:0.06–0.18`，z-index 低于标题，每页最多一组，必须是真实文本）。两者都经过浏览器与 PPTX 双向验证，不再被 HTML 白名单拒绝。
 
-装饰库也已扩展：`ppt_themes(theme_id, motif_id=...)` 返回同心圆、半调波点、HUD 线条、刻度圆、条形码、波浪纹理、重复线条、点阵、多边形网格、等高线、常见图形、嵌套多边形、经纬球、方形网格、射线的自包含 SVG（base / inverse 两版）。每页最多一个 motif，放在角落/边缘/背景层，不压正文，一套 deck 2–3 页即可；直接用返回的 SVG，不要手写复杂图形。
+装饰库也已扩展：`ppt_themes(theme_id, motif_id=...)` 返回同心圆、半调波点、HUD 线条、刻度圆、条形码、波浪纹理、重复线条、点阵、多边形网格、等高线、常见图形、嵌套多边形、经纬球、方形网格、射线、棋盘格、警示条纹共 17 类自包含 SVG（base / inverse 两版）。每页最多一个 motif，放在角落/边缘/背景层，不压正文，一套 deck 2–3 页即可；直接用返回的 SVG，不要手写复杂图形。
 
 另外三条会直接触发校验失败或告警的硬约束，框架 agent 交稿前自查：
 
@@ -154,12 +154,21 @@ ppt-output/_staging/<topic>/
 
 还有两条会被质量层记为设计告警，别踩：`frame_policy = grouped` 的页数别超过 `rhythm.max_grouped_frame_slides`；相邻页不要连续重复同一种 `composition`，除非该页显式标了「有意重复」。
 
+HTML 的 `data-art-*` 契约（`html_create` 会按 `design-plan.json` 校验，缺失或写错直接失败）：
+
+- **页面级**：`.ppt-slide` 的 `data-art-composition`、`data-art-density`、`data-art-background` 必须与计划页一致。
+- **锚点**：计划有锚点时 `data-art-role="visual-anchor"` 恰好 1 个，`kind: none` 时不能有；锚点必须是**文本叶**，面积按元素盒（`getBoundingClientRect`）计算，用元素盒满足计划的 `min_area_ratio`，不足时给 `ART_VISUAL_ANCHOR_TOO_SMALL` 告警。
+- **框**：`data-art-role="frame"` 数量须符合 `frame_policy`（`none` 0 个、`single` ≤1 个、`grouped` ≥2 个；`grouped` 不足时给 `ART_GROUPED_FRAMES_NOT_REALIZED` 告警）。
+- **`data-art-on` 是显式底色声明，不是开关**：写在文本叶上，取值为 `#RRGGBB` / `#RGB`，或同页某个 `data-ppt-id`（借用该元素祖先链上的实色底）。
+- **对比度 / 灰字检测的“底”**：文字叶下方实际绘制在它下面的实色兄弟层或背景层会被识别为底色（按 z-index 与 DOM 顺序取最上层，嵌套包裹层里的填充也算；背景图渐变与 `opacity < 0.2` 的幽灵装饰不参与）；`data-art-on` 可显式覆盖。
+- **版式重复检测**：相邻页 4×4 占用剪影（`ART_SILHOUETTE_REPEATED`）会排除 `opacity < 0.2` 的幽灵层、`data-art-role="frame"` 的框，以及覆盖 ≥90% 页面的背景图 / 满版 `svg` 纹样。
+
 ### 2.4 主 agent（整合与交付）
 
 | 项 | 内容 |
 | :--- | :--- |
 | 输入 | 三方产物 + 澄清结论 |
-| 输出 | `<root>/outline.json`、`design-plan.json`、`deck.html`、`deck.pptx`、`preview/**`、`report.json`、`visual-review.json` |
+| 输出 | `<root>/outline.json`、`design-plan.json`、`deck.html`、`deck.pptx`、`preview/**`、`report.json`、`visual-review.template.json`、`visual-review.json`、`deck-patch.json`（改稿时） |
 | 工具 | 全部 23 项核心工具，外加宿主挂载 `dsh-office-tools` 时的 7 项文档车道；**但只有主 agent 调用 `ppt_outline`、`html_create`、`ppt_create`、`ppt_image`** |
 | 写入边界 | 工件目录的唯一 owner |
 | 禁止 | 手写或手改 `outline.json` / `design-plan.json` / `deck.html` / `report.json`；手工修补 OOXML；用 `rasterize-element` 兜底（除非用户显式授权） |
@@ -175,10 +184,13 @@ ppt-output/_staging/<topic>/
 | `ppt-output/_staging/<topic>/frame/**` | 框架 agent | `write` |
 | `<root>/outline.json`、`<root>/design-plan.json` | `ppt_outline` | 主 agent 调用，原子写；任何人不手写 |
 | `<root>/deck.html`、`<root>/preview/*.png` | `html_create` | 主 agent 调用，原子写；目录内已有 `deck.html` 会直接拒绝 |
-| `<root>/deck.pptx` | `ppt_create` | 主 agent 调用 |
+| `<root>/deck.pptx` | `ppt_create`（`overwrite=true` 才允许替换既有稿，失败回滚旧稿）/ `ppt_update`（原地编辑或整页拼回） | 主 agent 调用 |
 | `<root>/preview/pptx/**`、`preview/contact-sheet-NNN.png`、`preview/high-risk-page-NNN.png` | `ppt_image` | 主 agent 调用 |
-| `<root>/report.json` | 机器质量层 | `ppt_create` / `ppt_image(refresh_quality=true)` / finalize 时写 |
-| `<root>/visual-review.json` | 主 agent | `write` 一次，之后 finalize 只读不写 |
+| `<root>/report.json` | 机器质量层 | `ppt_create` / `ppt_image(refresh_quality=true)` / `ppt_update` / finalize 时写；`ppt_create(overwrite=true)` 失败时随事务回滚到旧报告 |
+| `<root>/visual-review.template.json` | 机器质量层 | `ppt_create` / `ppt_image(refresh_quality=true)` / `ppt_update` 时写出或刷新；只是起步模板；`ppt_create(overwrite=true)` 失败时恢复旧模板 |
+| `<root>/visual-review.json` | 主 agent | 从模板复制后 `write` 一次，之后 finalize 只读不写；`ppt_update` 的结构层检查与 SVG 出稿不写也不重置它；HTML 出稿 / `ppt_image(refresh_quality=true)` 会写起步稿（重置前把已有非模板审稿归档为 `visual-review.previous.json`），需重新审稿 |
+| `<root>/visual-review.previous.json` | 机器质量层 | HTML 车道重置 `visual-review.json` 前归档上一份非模板审稿（`status: "not_performed"` 且 `reviewed_assets` / `findings` 为空的模板占位不归档）；随 `ppt_create(overwrite=true)` 的事务一起提交或回滚 |
+| `<root>/deck-patch.json` | `ppt_update` | 记录 `mode`（`patch` / `full` / `element-edit`）、改动页、`changes` / 媒体与告警 |
 | `<root>/assets/images/**`、`<root>/assets/source-manifest.json` | 主 agent | 下载落盘 + `write`，必须在 `html_create` 之前 |
 
 一句话记法：**子角色只碰暂存区，工件目录里的每个文件都只有一个写者**。
@@ -194,10 +206,10 @@ Gate B  逐页映射事实、图片与数据来源
 Gate C  ppt_outline → outline.json / design-plan.json
 Gate D  冻结素材到 assets/images，记录来源与工况
 Gate E  html_create(html 或 draft_path) → deck.html / 逐页预览
-Gate F  ppt_create(html_path, outline_path, output_path) → deck.pptx
-Gate G  ppt_image(pptx_path, backend=auto, refresh_quality=true)  → 逐页图 + 联系表 + 重算机器四层
+Gate F  ppt_create(html_path, outline_path, output_path[, overwrite=true]) → deck.pptx（+ report.json + visual-review.template.json）
+Gate G  ppt_image(pptx_path, backend=auto, refresh_quality=true)  → 逐页图 + 联系表 + 重算机器四层 + visual-review.template.json
    ↓
-Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(..., finalize_visual_review=true)
+Gate H  从 visual-review.template.json 复制 visual-review.json → read_image 逐页审稿 → 写 visual-review.json → ppt_create(..., finalize_visual_review=true)
 ```
 
 ### 4.1 Gate C：`ppt_outline` 的返回值要逐项看
@@ -236,20 +248,35 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 | 字段 | 要求 |
 | :--- | :--- |
 | `version` | 必须 `1` |
-| `status` | `passed` / `failed` / `not_available` 三选一（`not_performed` 会被拒） |
-| `checklist` | 字符串数组，最多 30 条 |
+| `status` | `passed` / `failed` / `not_available` 三选一（`not_performed` 是模板的未完成状态，finalize 会拒绝并列出合法枚举） |
+| `checklist` | 字符串数组，每条 1–500 字符，最多 120 条（基础检查 + 设计探针 + 逐页 Art Direction 项） |
 | `reviewed_assets` | 字符串数组，最多 200 条，路径必须真实存在 |
 | `findings` | `{page?, severity: warning\|error, message}` 数组，最多 500 条 |
 | `completed_at` | 可选，带时区的 ISO 时间 |
 
 `status = passed` 还额外要求：
 
-1. `reviewed_assets` 非空，并且**覆盖 `report.json` 里 `artifacts.contact_sheets` 与 `artifacts.high_risk_previews` 的全部路径**（一个都不能漏）；
-2. `findings` 里没有 `error`。
+1. `report.json` 的 `render_status === "passed"`（当前稿有可用的回渲）；
+2. `reviewed_assets` 非空，并且**覆盖 `report.json` 里 `artifacts.contact_sheets` 与 `artifacts.high_risk_previews` 的全部路径**（一个都不能漏）；
+3. `findings` 里没有 `error`。
 
 所以审稿顺序是：先 `read_image` 看完全部联系表，再看封面、目录、数据页、复杂对比页、结束页，再看 `artifacts.high_risk_previews`（机器结构层或自动视觉层报过告警的那几页，由 `ppt_image` 从逐页图里复制出来）。看得不完整就不要写 `passed`——写 `not_available` 比写假通过诚实，而且 finalize 接受它。
 
 finalize 不重建 PPTX：`ppt_create(finalize_visual_review=true)` 只校验 `visual-review.json` 并重算四层质量报告。因此它与非空 `effects` 数组互斥，同时传入会以 `PPT_CREATE_INPUT_INVALID` 报错；要改动效请用 `html_path` / `svg_path` 重新出稿。
+
+`visual-review.template.json` 是机器写出的起步模板（`status: "not_performed"`，带 checklist 与空的 `reviewed_assets` / `findings`），复制为 `visual-review.json` 再填。`applyVisualReview` 校验失败时，错误信息会重述完整 schema 与 `status` 枚举。HTML 车道在重置 `visual-review.json` 前，会把已有且非模板（`status: "not_performed"` 且 `reviewed_assets` / `findings` 为空才算模板占位）的审稿归档为 `visual-review.previous.json`；SVG 车道不写也不重置 `visual-review.json`。
+
+### 4.5 改稿：优先用 `element_edits` 原地编辑
+
+只改文字、颜色、填充或位置/尺寸时，用 `ppt_update(element_edits=[...])`：
+
+- 每条 edit 用 `page`（1-based）与 `id`（PPTX 形状名 / `data-ppt-id`）定位，可组合 `text`、`replace {find, with, all?}`、`fill`（`#RRGGBB` 或字符串 `"none"`；工具 schema 不接受 `null`）、`text_color`、`x` / `y` / `w` / `h`（1280×720 画布像素，1px = 9525 EMU）。**只匹配 `p:spTree` 的直接子级顶层 `<p:sp>` 形状**：`p:grpSp` 组内子形状不支持（其坐标属于组的 `chOff` / `chExt`，不是 1280×720 画布），按组内子形状名定位会报 `PPT_UPDATE_ELEMENT_NOT_FOUND`。
+- 不重建参考稿，只重写 XML 真正变化的幻灯片；其余页、母版、主题、媒体与 PowerPoint 手改逐字节保留。返回 `mode: "element-edit"`、`updated_pages`、`unchanged_pages`、`edits_applied`、`warnings`；`deck-patch.json` 记录 `source: "element-edit"` 与 `changes: [{page, id, fields}]`。
+- 与 `pages`、`html_path`、`svg_path`、`effects` 互斥；`outline_path` 可省略（省略时若同目录有 `outline.json` 会自动读取并校验页码，没有也继续）。
+- `report.json` 重算结构层；`visual-review.json` 不被重置（只刷新 `visual-review.template.json`），改完仍需 `ppt_image(refresh_quality=true)` 重新回渲并按模板重写审稿。
+- 找不到指定顶层形状（含只存在于组内的子形状名）抛 `PPT_UPDATE_ELEMENT_NOT_FOUND`；元素没有文本体、`replace` 未命中、没有可着色 run 等记 `warnings`；无实际改动时包字节不变（`edits_applied: 0`）。
+
+需要增删元素、重排版式或改页数时，才用 `pages` + 修订后的 `html_path` / `svg_path` 整页重排。整页替换会重写该页，可能丢失该页在 PowerPoint 里的手改。
 
 ---
 
@@ -276,7 +303,9 @@ finalize 不重建 PPTX：`ppt_create(finalize_visual_review=true)` 只校验 `v
 | Art Direction 校验失败 | `PPT_ART_DIRECTION_INVALID`（页数不匹配、`background_sequence` 与逐页 `background_role` 不一致、字体族既不在注册表也未安装等） | 按返回的 issues 逐条改，重新调 `ppt_outline`；不复用半成品 |
 | 大纲有 chart 但数据未落实 | `html_create` 报「大纲里仍有数据待补的 chart」 | 回框架 agent 补 `data_ref` 或同页 `data` 项，或把这页降级为 `point` |
 | 材料不可得 | 材料 agent 交不出带来源的事实 | 降级为「只用用户提供的材料」，交付说明里标注来源缺失，绝不编造 |
-| 需要重做某几页 | 用户给出页码或逐页审稿标记 | 修订原设计稿；HTML 重新验证并刷新预览，再调用 `ppt_update` |
+| 需要重做某几页 / 微调元素 | 用户给出页码或逐页审稿标记；或只想改文字 / 颜色 / 位置 | 微调用 `ppt_update(element_edits=[...])`（原地、保留手改与未改页）；结构改版再修订原设计稿，HTML 重新验证并刷新预览，然后 `ppt_update(pages=[...], html_path/svg_path)` |
+| Windows 渲染被 ACL 拒绝 | `ppt_image` attempt 的 message 含 `windows-acl-run` / `grantWrite` / `Win32 5` / access denied 的修复提示 | 改用 `--permission-mode danger-full-access`、换可写工作区，或检查产物目录及上级目录的 ACL |
+| 原生渲染审批被拒 | message 含审批被拒（approval / denied by host / user）的修复提示 | 在 profile 的 `ppt` 行 config 设 `nativeRenderApproval: allow`，或在交互 profile 中完成审批 |
 | 搜图 agent 整体失败 | 候选池为空或全不可用 | 主 agent 自己补一次 `image_search`；仍不可用则走 5.1 |
 | 材料 agent 整体失败 | `research/` 为空 | 主 agent 用 `web_search` / `browser_visit` 自采；时间不允许就退到用户材料 |
 
@@ -294,13 +323,15 @@ finalize 不重建 PPTX：`ppt_create(finalize_visual_review=true)` 只校验 `v
 4. 框架 agent 交 `frame/outline-payload.json` + `frame/art-direction.json`；主 agent 检查 8 个逐页字段是否齐全、页数与 `background_sequence` 是否对齐。
 5. `ppt_fonts` 复核字体可用性 → `ppt_outline` 落盘，记下返回的 `artifact_dir`、`outline_path`、`design_plan_path`、`design_status`、`fonts`；`blocking_warnings` 非空就地返工。
 6. 冻结素材到 `<root>/assets/images/`，写 `assets/source-manifest.json`（图源不可用就跳去零外链矢量方案）。
-7. 写 HTML（逐页声明与 Art Direction 一致的构图、密度、背景；关键元素带上角色标记）→ `html_create`，带上 `design_plan_path`；逐条读完返回的 `ART_*` / `RUI_*` design findings（设计法则见 [设计法则层](design-rules.md)），`ppt_create` 之前清掉。
-8. `ppt_create` 出 `deck.pptx`。
-9. 如转换报告尚无可用的成品回渲，调用 `ppt_image(backend=auto, refresh_quality=true)`。
+7. 写 HTML（逐页声明 `data-art-composition` / `data-art-density` / `data-art-background` 与 Art Direction 一致；`data-art-role="visual-anchor"` 标在文本叶上且元素盒面积满足 `min_area_ratio`；`frame` 符合 `frame_policy`；需要显式文字底色时用 `data-art-on`）→ `html_create`，带上 `design_plan_path`；逐条读完返回的 `ART_*` / `RUI_*` design findings（设计法则见 [设计法则层](design-rules.md)），`ppt_create` 之前清掉。
+8. `ppt_create` 出 `deck.pptx`（目标已存在时需 `overwrite=true`：成功才原子提交并清理备份，失败回滚 PPTX / `report.json` / `visual-review.json` / 预览 / 模板）。
+9. 如转换报告尚无可用的成品回渲，调用 `ppt_image(backend=auto, refresh_quality=true)`；它会刷新 `visual-review.template.json`。
 10. `read_image` 看完全部联系表 + 封面/目录/数据页/复杂对比页/结束页 + 全部高风险页。
-11. `write` 出 `visual-review.json`。
+11. 从 `visual-review.template.json` 复制为 `visual-review.json` 再 `write`（`status`、`reviewed_assets`、`findings` 按 4.4）。
 12. `ppt_create(..., finalize_visual_review=true)` 重算四层。
 13. 只有总体状态为 `verified` 才对外声明通过；否则写明是哪一层没执行或失败。
+
+**微调**：只需改文字 / 颜色 / 位置时用 `ppt_update(element_edits=[...])`（见 4.5），之后重新执行第 9–12 步；`element_edits` 不会重置 `visual-review.json`，但改动后的稿必须重新回渲审稿。
 
 
 ---
@@ -312,7 +343,11 @@ finalize 不重建 PPTX：`ppt_create(finalize_visual_review=true)` 只校验 `v
 - Art Direction 的字段与强校验：`src/art-direction.ts`。
 - 设计法则、阈值与审稿探针：`src/design-rules.ts`（说明见 [设计法则层](design-rules.md)）。
 - 四层状态与审稿文件契约：`src/quality.ts`。
+- 视觉审稿模板与 schema 提示：`src/quality.ts`（`visual-review.template.json` / `applyVisualReview`）。
+- 元素原地编辑：`src/element-edit.ts`（`applyElementEdits`，由 `ppt_update(element_edits=[...])` 调用）。
 - 回渲与联系表：`src/ppt-image.ts`。
+- 原生渲染审批与失败提示：`src/index.ts`（`nativeRenderApproval`）、`src/ppt-image.ts`（`renderFailureHint`）。
+- 审稿归档与覆盖事务：`src/quality.ts`（`archiveVisualReview` / `isTemplateVisualReview`）、`src/tools.ts`（`commitFilesAtomically` 与 `overwrite` 备份 / 回滚）。
 
 本文提到的每个工具名，都可以在 `src/schemas.ts` 里逐字找到；本文没有描述表外工具能力。
 

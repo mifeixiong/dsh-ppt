@@ -11,7 +11,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import z from 'schemastery';
 import { PptError, PPT_ERROR_CODES, type PptErrorCode } from './errors.ts';
-import { createPptRuntime, type PptRuntime, type PptRuntimeOptions } from './runtime.ts';
+import { createPptRuntime, type NativeRenderApproval, type PptRuntime, type PptRuntimeOptions } from './runtime.ts';
 import { PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES, PPT_TOOL_NAMES, type PptToolName } from './schemas.ts';
 declare module '@deepseek-ai/cordis' {
     interface Context {
@@ -19,7 +19,7 @@ declare module '@deepseek-ai/cordis' {
     }
 }
 export { createPptRuntime, PptError, PPT_ERROR_CODES, PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES, PPT_TOOL_NAMES, };
-export type { PptErrorCode, PptRuntime, PptRuntimeOptions, PptToolName };
+export type { NativeRenderApproval, PptErrorCode, PptRuntime, PptRuntimeOptions, PptToolName };
 export declare const name = "dsh-ppt";
 export declare const inject: string[];
 export interface Config {
@@ -28,6 +28,7 @@ export interface Config {
     browserExecutable: string;
     fontDirs: string[];
     outputRoot: string;
+    nativeRenderApproval: NativeRenderApproval;
 }
 export declare const Config: z<Schemastery.ObjectS<{
     presetId: z<string, string>;
@@ -35,12 +36,14 @@ export declare const Config: z<Schemastery.ObjectS<{
     browserExecutable: z<string, string>;
     fontDirs: z<string[], string[]>;
     outputRoot: z<string, string>;
+    nativeRenderApproval: z<"allow" | "ask", "allow" | "ask">;
 }>, Schemastery.ObjectT<{
     presetId: z<string, string>;
     pythonExecutable: z<string, string>;
     browserExecutable: z<string, string>;
     fontDirs: z<string[], string[]>;
     outputRoot: z<string, string>;
+    nativeRenderApproval: z<"allow" | "ask", "allow" | "ask">;
 }>>;
 export declare function assertSupportedPlatform(platform?: NodeJS.Platform): void;
 /**

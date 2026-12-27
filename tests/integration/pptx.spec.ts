@@ -1,4 +1,4 @@
-import { access, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
 import sharp from 'sharp'
@@ -28,6 +28,20 @@ vi.mock('../../src/patch.ts', async (importOriginal) => {
       const result = actual.splicePptxPages(...args)
       return patchMock.corruptSplice ? { bytes: new Uint8Array([0, 1, 2, 3]), report: result.report } : result
     },
+  }
+})
+
+// The overwrite transaction test needs one commit rename to fail after the deck
+// has already been installed. Every other call delegates to the real rename.
+const fsMock = vi.hoisted(() => ({ failRename: undefined as ((from: string, to: string) => boolean) | undefined }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    rename: (async (from: string, to: string) => {
+      if (fsMock.failRename?.(from, to)) throw new Error('simulated rename failure')
+      return actual.rename(from, to)
+    }) as typeof actual.rename,
   }
 })
 
@@ -304,6 +318,7 @@ describe('PPT tool workflow fixes', () => {
 
   afterEach(async () => {
     patchMock.corruptSplice = false
+    fsMock.failRename = undefined
     await workspace.cleanup()
   })
 
@@ -412,5 +427,138 @@ describe('PPT tool workflow fixes', () => {
     expect(artDirection?.description).toContain('visual_anchor')
     await expect(outline.execute({ slides: [] }, exec))
       .rejects.toMatchObject({ code: 'PPT_OUTLINE_INVALID', message: expect.stringContaining('artifact_title') })
+  })
+
+  it('refuses to overwrite by default and replaces a deck only after the temporary build passes validation', async () => {
+    const { outline, svgPath, pptxPath } = await makeSvgDeck()
+    const { definitions, context } = captureWorkflowTools()
+    const create = definitions.get('ppt_create')!
+    const artifact = join(workspace.root, outline.artifact_dir)
+    const reportPath = join(artifact, 'report.json')
+    const reviewPath = join(artifact, 'visual-review.json')
+    const originalDeck = await readFile(join(workspace.root, pptxPath))
+    await writeFile(reportPath, '{"sentinel":"report"}')
+    await writeFile(reviewPath, '{"sentinel":"review"}')
+
+    // Default overwrite=false refuses an existing deck before touching anything.
+    await expect(create.execute({
+      svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath,
+    }, exec)).rejects.toMatchObject({ code: 'PPT_OUTPUT_EXISTS' })
+    expect(await readFile(join(workspace.root, pptxPath))).toEqual(originalDeck)
+    expect(await readFile(reportPath, 'utf8')).toBe('{"sentinel":"report"}')
+    expect(await readFile(reviewPath, 'utf8')).toBe('{"sentinel":"review"}')
+
+    // A failure during validation must leave the previous deck, report, and review intact.
+    const gate = vi.spyOn(context.pptRuntime.quality, 'evaluateStructural').mockRejectedValueOnce(new Error('quality gate failed'))
+    await expect(create.execute({
+      svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath, overwrite: true,
+    }, exec)).rejects.toThrow('quality gate failed')
+    gate.mockRestore()
+    expect(await readFile(join(workspace.root, pptxPath))).toEqual(originalDeck)
+    expect(await readFile(reportPath, 'utf8')).toBe('{"sentinel":"report"}')
+    expect(await readFile(reviewPath, 'utf8')).toBe('{"sentinel":"review"}')
+    expect((await readdir(artifact)).filter(name => name.startsWith('.create.'))).toEqual([])
+
+    // A validated rebuild replaces the deck atomically and rewrites report/review.
+    const updatedSvg = (await readFile(join(workspace.root, svgPath), 'utf8')).replace('>One<', '>Updated One<')
+    await writeFile(join(workspace.root, svgPath), updatedSvg)
+    const rebuilt = await create.execute({
+      svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath, overwrite: true,
+    }, exec) as { pptx_path: string; structural_status: string }
+    const newDeck = await readFile(join(workspace.root, pptxPath))
+    expect(newDeck.equals(originalDeck)).toBe(false)
+    const slideXml = strFromU8(unzipSync(new Uint8Array(newDeck))['ppt/slides/slide1.xml']!)
+    expect(slideXml).toContain('Updated One')
+    expect(rebuilt.structural_status).toBe('passed')
+    const report = JSON.parse(await readFile(reportPath, 'utf8')) as { pptx_path: string; structural_status: string }
+    expect(report.pptx_path).toBe(pptxPath)
+    expect(report.structural_status).toBe('passed')
+    // The SVG lane evaluates structurally and never resets an authored review.
+    expect(await readFile(reviewPath, 'utf8')).toBe('{"sentinel":"review"}')
+    await access(join(artifact, 'visual-review.template.json'))
+    expect((await readdir(artifact)).filter(name => name.startsWith('.create.'))).toEqual([])
+  })
+
+  it('skips the ppt_image approval prompt when the runtime allows native rendering', async () => {
+    const fixture = captureWorkflowTools()
+    const policy = fixture.listeners.get('tools/pre-execute') as unknown as (
+      exec: { name: string; arguments: unknown },
+      next: () => Promise<{ kind: 'allow' }>,
+    ) => Promise<{ kind: string; reason?: string }>
+    const allow = async () => ({ kind: 'allow' as const })
+    ;(fixture.context.pptRuntime.options as { nativeRenderApproval?: string }).nativeRenderApproval = 'allow'
+    expect(await policy({ name: 'ppt_image', arguments: { backend: 'auto' } }, allow)).toEqual({ kind: 'allow' })
+  })
+
+  it('restores previews, template, report, and review when an overwrite rebuild fails', async () => {
+    const { outline, svgPath, pptxPath } = await makeSvgDeck()
+    const { definitions, context } = captureWorkflowTools()
+    const create = definitions.get('ppt_create')!
+    const artifact = join(workspace.root, outline.artifact_dir)
+    const previewDir = join(artifact, 'preview')
+    await mkdir(join(previewDir, 'pptx'), { recursive: true })
+    const files: Record<string, string> = {
+      [join(previewDir, 'pptx', 'page-001.png')]: 'old-preview',
+      [join(previewDir, 'pptx', 'render-manifest.json')]: 'old-manifest',
+      [join(previewDir, 'contact-sheet-1.png')]: 'old-sheet',
+      [join(previewDir, 'high-risk-page-001.png')]: 'old-risk',
+      [join(previewDir, 'page-001.png')]: 'html-preview',
+      [join(artifact, 'visual-review.template.json')]: 'old-template',
+      [join(artifact, 'report.json')]: '{"sentinel":"report"}',
+      [join(artifact, 'visual-review.json')]: '{"sentinel":"review"}',
+    }
+    for (const [path, content] of Object.entries(files)) await writeFile(path, content)
+    const oldDeck = await readFile(join(workspace.root, pptxPath))
+    const gate = vi.spyOn(context.pptRuntime.quality, 'evaluateStructural').mockImplementation(async () => {
+      // Simulate evaluate() rewriting every generated artifact before failing.
+      await mkdir(join(previewDir, 'pptx'), { recursive: true })
+      await writeFile(join(previewDir, 'pptx', 'page-001.png'), 'new-preview')
+      await writeFile(join(previewDir, 'pptx', 'render-manifest.json'), 'new-manifest')
+      await writeFile(join(previewDir, 'contact-sheet-1.png'), 'new-sheet')
+      await writeFile(join(previewDir, 'contact-sheet-2.png'), 'new-sheet-2')
+      await writeFile(join(previewDir, 'high-risk-page-001.png'), 'new-risk')
+      await writeFile(join(previewDir, 'high-risk-page-002.png'), 'new-risk-2')
+      await writeFile(join(artifact, 'visual-review.template.json'), 'new-template')
+      throw new Error('simulated quality failure')
+    })
+    await expect(create.execute({
+      svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath, overwrite: true,
+    }, exec)).rejects.toThrow('simulated quality failure')
+    gate.mockRestore()
+    for (const [path, content] of Object.entries(files)) expect(await readFile(path, 'utf8')).toBe(content)
+    expect(await readFile(join(workspace.root, pptxPath))).toEqual(oldDeck)
+    await expect(access(join(previewDir, 'contact-sheet-2.png'))).rejects.toBeTruthy()
+    await expect(access(join(previewDir, 'high-risk-page-002.png'))).rejects.toBeTruthy()
+    expect((await readdir(artifact)).filter(name => name.startsWith('.create.'))).toEqual([])
+  })
+
+  it('rolls the deck and report back when a later commit rename fails', async () => {
+    const { outline, svgPath, pptxPath } = await makeSvgDeck()
+    const { definitions } = captureWorkflowTools()
+    const create = definitions.get('ppt_create')!
+    const artifact = join(workspace.root, outline.artifact_dir)
+    const previewDir = join(artifact, 'preview')
+    await mkdir(join(previewDir, 'pptx'), { recursive: true })
+    const oldPreview = join(previewDir, 'pptx', 'page-001.png')
+    await writeFile(oldPreview, 'old-preview')
+    const reportPath = join(artifact, 'report.json')
+    const templatePath = join(artifact, 'visual-review.template.json')
+    const reviewPath = join(artifact, 'visual-review.json')
+    await writeFile(reportPath, '{"sentinel":"report"}')
+    await writeFile(templatePath, 'old-template')
+    await writeFile(reviewPath, '{"sentinel":"review"}')
+    const oldDeck = await readFile(join(workspace.root, pptxPath))
+    // Fail only when the staged report is renamed onto the live report, after
+    // the deck rename has already succeeded.
+    fsMock.failRename = (from, to) => to === reportPath && from.includes('.staged')
+    await expect(create.execute({
+      svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath, overwrite: true,
+    }, exec)).rejects.toThrow('simulated rename failure')
+    expect(await readFile(join(workspace.root, pptxPath))).toEqual(oldDeck)
+    expect(await readFile(reportPath, 'utf8')).toBe('{"sentinel":"report"}')
+    expect(await readFile(reviewPath, 'utf8')).toBe('{"sentinel":"review"}')
+    expect(await readFile(templatePath, 'utf8')).toBe('old-template')
+    expect(await readFile(oldPreview, 'utf8')).toBe('old-preview')
+    expect((await readdir(artifact)).filter(name => name.startsWith('.create.'))).toEqual([])
   })
 })
