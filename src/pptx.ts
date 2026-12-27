@@ -48,7 +48,10 @@ function color(value: string): { hex: string; transparency: number } | undefined
   if (match === null) return undefined
   const hex = [match[1], match[2], match[3]].map(channel => Math.max(0, Math.min(255, Math.round(Number(channel)))).toString(16).padStart(2, '0')).join('').toUpperCase()
   const alpha = match[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(match[4])))
-  return { hex, transparency: Math.round((1 - alpha) * 100) }
+  // Keep sub-percent precision: pptxgenjs turns transparency into alpha units
+  // with `Math.round((100 - transparency) * 1000)`, so rounding here would lose
+  // alpha detail (12.5% -> 12%) before the run is written.
+  return { hex, transparency: Math.round((1 - alpha) * 100_000) / 1_000 }
 }
 
 function baseOptions(element: ElementIR) {
@@ -66,6 +69,7 @@ function textOptions(style: ElementStyleIR) {
   return {
     fontFace: style.fontFamily, fontSize: pxToPoints(style.fontSizePx), bold: style.fontWeight >= 600,
     italic: style.fontStyle === 'italic', color: foreground?.hex ?? '000000',
+    ...(foreground !== undefined && foreground.transparency > 0 ? { transparency: foreground.transparency } : {}),
     margin: 0, breakLine: false, fit: 'none' as const, align,
     valign: style.verticalAlign === 'bottom' ? 'bottom' : style.verticalAlign === 'middle' ? 'mid' : 'top',
     lineSpacing: pxToPoints(style.lineHeightPx),
@@ -126,14 +130,18 @@ function addNativeElement(pptx: PptxGenJS, slide: ReturnType<PptxGenJS['addSlide
     return
   }
   if (element.kind === 'text') {
-    const runs = (element.runs ?? []).map(run => ({
-      text: run.text,
-      options: {
-        fontFace: run.fontFamily, fontSize: pxToPoints(run.fontSizePx), bold: run.fontWeight >= 600,
-        italic: run.fontStyle === 'italic', color: color(run.color)?.hex ?? '000000',
-        ...(run.textDecoration.includes('underline') ? { underline: { style: 'sng' as const } } : {}),
-      },
-    }))
+    const runs = (element.runs ?? []).map(run => {
+      const foreground = color(run.color)
+      return {
+        text: run.text,
+        options: {
+          fontFace: run.fontFamily, fontSize: pxToPoints(run.fontSizePx), bold: run.fontWeight >= 600,
+          italic: run.fontStyle === 'italic', color: foreground?.hex ?? '000000',
+          ...(foreground !== undefined && foreground.transparency > 0 ? { transparency: foreground.transparency } : {}),
+          ...(run.textDecoration.includes('underline') ? { underline: { style: 'sng' as const } } : {}),
+        },
+      }
+    })
     slide.addText((runs.length > 0 ? runs : element.text ?? '') as never, {
       ...base, ...textOptions(element.style),
       // A leaf the author already broke into lines must not be re-wrapped: the
@@ -250,6 +258,7 @@ export async function createPptx(
   signal?: AbortSignal,
   transitions?: SlideTransitionPlan,
   animations?: AnimationPlan,
+  fontDirs?: readonly string[],
 ): Promise<PptCreateResult> {
   throwIfAborted(signal, 'PPT_CREATE_ABORTED')
   const [htmlPath, outlinePath, outputPath] = await Promise.all([
@@ -263,7 +272,10 @@ export async function createPptx(
   }
   const outline = validatePptOutline(JSON.parse(await readFile(outlinePath, 'utf8')))
   try {
-    await validateDeckHtmlSource(workspace, artifactRoot, await readFile(htmlPath, 'utf8'), outline.length)
+    await validateDeckHtmlSource(
+      workspace, artifactRoot, await readFile(htmlPath, 'utf8'), outline.length,
+      undefined, false, fontDirs,
+    )
   } catch (error) {
     const issues = error instanceof PptError && Array.isArray(error.details?.issues) ? error.details.issues.map(String) : []
     if (issues.some(issue => /missing or invalid local asset/iu.test(issue))) {
@@ -343,8 +355,10 @@ export async function writeDeckPptx(options: WriteDeckPptxOptions): Promise<PptC
   for (const [page, plan] of backgroundPlans) {
     if (plan.gradient !== undefined) gradientPlans.set(page, plan)
   }
-  // Low-opacity layers are text, not shapes, so they need run-level alpha in the
-  // finished package; pptxgenjs has no text transparency option.
+  // A text leaf's element opacity has no pptxgenjs option, so the finished
+  // package gets run-level alpha injected. A translucent `rgba()` colour is
+  // already written as `<a:alpha>` by pptxgenjs; the rewrite multiplies the
+  // element opacity into it instead of overwriting it.
   const opacityPlans = new Map<number, TextOpacityEntry[]>()
   for (const slide of ir.slides) {
     const entries: TextOpacityEntry[] = slide.elements

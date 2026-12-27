@@ -8,6 +8,7 @@ import {
   themeFindings, themeFindingsForPlan, themePaletteAndType, validateTheme,
 } from '../../src/themes.ts'
 import { MINIMAL_ART_DIRECTION } from '../fixtures/minimal-art-direction.ts'
+import { apply as applyTools } from '../../src/tools.ts'
 
 /** Which compositions each slide role can actually be rendered as. */
 const COMPOSITION_TYPES: Record<string, readonly string[]> = {
@@ -240,5 +241,48 @@ describe('theme library', () => {
   it('resolves a theme id and rejects an unknown one', () => {
     expect(resolveTheme('paper-ink').name).toBe('纸墨')
     expect(() => resolveTheme('nope')).toThrow(expect.objectContaining({ code: 'PPT_THEME_UNKNOWN' }))
+  })
+})
+
+function captureThemeTools() {
+  const definitions = new Map<string, { execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown> }>()
+  const ctx = {
+    tools: {
+      register(definition: { name: string; execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown> }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      schemas: () => [],
+      restrict() { throw new Error('the fixture registered no inherited tools, so no restriction is expected') },
+    },
+    on: () => () => undefined,
+    effect(factory: () => Generator<() => void>) {
+      const iterator = factory()
+      const first = iterator.next()
+      return () => (first.done ? undefined : first.value())
+    },
+    logger: { warn() {} },
+    pptRuntime: { options: {}, recordToolSurface() {} },
+  }
+  applyTools(ctx as never)
+  return definitions
+}
+
+describe('ppt_themes tool output', () => {
+  it('returns the catalogue only when no theme_id is supplied', async () => {
+    const themes = captureThemeTools().get('ppt_themes')!
+    const catalog = await themes.execute({}, {}) as Record<string, unknown>
+    expect(catalog.themes).toHaveLength(PPT_THEMES.length)
+    expect(catalog.theme).toBeUndefined()
+
+    for (const args of [
+      { theme_id: 'carbon-blueprint' },
+      { theme_id: 'carbon-blueprint', motif_id: 'square-grid' },
+      { theme_id: 'midnight-raise', page_types: ['cover', 'content'] },
+    ]) {
+      const detail = await themes.execute(args, {}) as Record<string, unknown>
+      expect(detail.theme ?? detail.motif ?? detail.pages).toBeDefined()
+      expect('themes' in detail).toBe(false)
+    }
   })
 })

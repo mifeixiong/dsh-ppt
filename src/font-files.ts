@@ -61,8 +61,12 @@ const FS_TYPE_EMBEDDING_MASK = 0x000e
 
 const LATIN_FIRST = 0x0020
 const LATIN_LAST = 0x007e
-const CJK_FIRST = 0x4e00
-const CJK_LAST = 0x9fa5
+/**
+ * Unified CJK span shared with the coverage shim in `src/fonts.ts`: CJK
+ * Extension A (U+3400) through the end of CJK Unified Ideographs (U+9FFF).
+ */
+export const CJK_FIRST = 0x3400
+export const CJK_LAST = 0x9fff
 /** A face counts as CJK-capable once it covers this many of the common Han range. */
 const MIN_CJK_CODEPOINTS = 200
 
@@ -195,9 +199,10 @@ function panoseFamilyNibble(familyType: number): number {
 
 /**
  * Normalises a family name for comparison. This is a deliberate copy of the
- * private `fontKey` helper in `src/fonts.ts`: that function is not exported, so
- * the same rule (lowercase, drop spaces/underscores/hyphens) is restated here to
- * keep the two call sites byte-for-byte compatible.
+ * `fontKey` helper exported by `src/fonts.ts`: the rule (lowercase, drop
+ * spaces/underscores/hyphens) is restated locally to avoid a circular import,
+ * because `src/fonts.ts` imports the CJK range from this module, and to keep
+ * both call sites byte-for-byte compatible.
  */
 function fontKey(value: string): string {
   return value.toLocaleLowerCase().replace(/[\s_-]+/gu, '')
@@ -451,6 +456,40 @@ export async function listInstalledFonts(
     || a.weightClass - b.weightClass
     || a.file.localeCompare(b.file)
     || a.faceIndex - b.faceIndex)
+}
+
+export interface InstalledFontFamily {
+  family: string
+  postscriptName: string | null
+}
+
+/**
+ * Enumerates the family names installed on this machine without reading, hashing,
+ * or probing glyph coverage of every font file. HTML validation only needs to
+ * know which families a deck may legally declare; the full `listInstalledFonts`
+ * inventory is far more expensive on a host with hundreds of fonts.
+ */
+export async function listInstalledFontFamilies(
+  extraDirs: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
+): Promise<InstalledFontFamily[]> {
+  const seen = new Map<string, InstalledFontFamily>()
+  for (const file of await fontFiles([...systemFontDirectories(platform), ...extraDirs])) {
+    let opened: FontkitOpenLike
+    try {
+      opened = await fontkit.open(file) as unknown as FontkitOpenLike
+    } catch {
+      continue
+    }
+    for (const face of Array.isArray(opened.fonts) ? opened.fonts : [opened]) {
+      const postscriptName = nonEmptyString(face.postscriptName)
+      const family = nonEmptyString(face.familyName) ?? postscriptName ?? basename(file)
+      const key = `${fontKey(family)}\u0000${postscriptName ?? ''}`
+      if (!seen.has(key)) seen.set(key, { family, postscriptName })
+    }
+  }
+  return [...seen.values()].sort((a, b) =>
+    a.family.localeCompare(b.family) || (a.postscriptName ?? '').localeCompare(b.postscriptName ?? ''))
 }
 
 export interface FontLookupResult {

@@ -4,7 +4,7 @@ import { bindScopeParent, createScope, type Scope } from '@deepseek-ai/dsh-scope
 import ToolsService, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
 import { describe, expect, it, vi } from 'vitest'
-import { apply as applyTools } from '../../src/tools.ts'
+import { apply as applyTools, requestedNativeBackends } from '../../src/tools.ts'
 import { assertSupportedPlatform } from '../../src/index.ts'
 import { PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_NATIVE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES } from '../../src/schemas.ts'
 
@@ -399,7 +399,7 @@ describe('PPT preset contract', () => {
     expect(fixture.getRecordCount()).toBe(1)
   })
 
-  it('reports a tool registered by a later plugin as a diagnostic instead of throwing from the deferred audit', async () => {
+  it('denies a tool registered by a later plugin from the deferred audit instead of throwing', async () => {
     const fixture = toolContext()
     applyTools(fixture.context as never)
     const firstRecord = fixture.getRecorded()
@@ -407,7 +407,9 @@ describe('PPT preset contract', () => {
 
     // DSH Desktop mounts its office composition after the PPT preset, so
     // load_workspace_dependencies (and read_image) appear here. That arrival is
-    // outside the preset's control and must not abort the host.
+    // outside the preset's control and must not abort the host; the deferred
+    // audit extends the same restriction to the late tool so the model never
+    // sees it.
     fixture.addExternalTool('load_workspace_dependencies')
     const escaping = captureEscapingExceptions()
     try {
@@ -419,11 +421,13 @@ describe('PPT preset contract', () => {
 
     expect(escaping.captured).toEqual([])
     expect(fixture.getErrors()).toEqual([])
+    expect(fixture.getDenied()).toContain('load_workspace_dependencies')
     const recorded = fixture.getRecorded()
-    expect(recorded?.unexpected).toEqual(['load_workspace_dependencies'])
+    expect(recorded?.unexpected).toEqual([])
     expect(recorded?.missing).toEqual([])
-    expect(recorded?.visible).toContain('load_workspace_dependencies')
+    expect(recorded?.visible).not.toContain('load_workspace_dependencies')
     expect(recorded?.visible).toContain('ppt_outline')
+    expect(fixture.getWarnings().join(' | ')).toContain('denied 1 tool(s)')
     expect(fixture.getWarnings().join(' | ')).toContain('load_workspace_dependencies')
   })
 
@@ -526,12 +530,15 @@ describe('PPT preset contract', () => {
     expect(policy).toBeTypeOf('function')
     const native = await policy!({ name: 'ppt_image', arguments: { backend: 'auto' } }, async () => ({ kind: 'allow' }))
     const libreOffice = await policy!({ name: 'ppt_image', arguments: { backend: 'libreoffice' } }, async () => ({ kind: 'allow' }))
-    if (process.platform === 'darwin' || process.platform === 'win32') {
-      expect(native).toMatchObject({ kind: 'ask', reason: expect.stringContaining('Keynote') })
-    } else {
-      expect(native).toEqual({ kind: 'allow' })
-    }
     expect(libreOffice).toEqual({ kind: 'allow' })
+    // Approval is requested only when a native application is actually present
+    // and would be launched; LibreOffice renders headless inside the sandbox.
+    const expected = await requestedNativeBackends(process.platform, 'auto')
+    if (expected.length === 0) {
+      expect(native).toEqual({ kind: 'allow' })
+    } else {
+      expect(native).toMatchObject({ kind: 'ask', reason: expect.stringMatching(/Keynote|PowerPoint/u) })
+    }
   })
 
   it('supports Windows and rejects unknown platforms with a stable error', () => {

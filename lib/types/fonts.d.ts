@@ -1,4 +1,4 @@
-import type { InstalledFontFace } from './font-files.ts';
+import { type InstalledFontFace } from './font-files.ts';
 export interface FontDescriptor {
     name: string;
     aliases?: readonly string[];
@@ -27,6 +27,22 @@ export interface DiscoveredFont {
     supportsCjk: boolean;
     codePoints: ReadonlySet<number>;
 }
+/** Normalises a family or PostScript name for comparison: case, spaces, underscores, and hyphens are ignored. */
+export declare function fontKey(value: string): string;
+/**
+ * Normalised keys a family or face answers to: every raw name (family,
+ * PostScript name, registry alias) plus the canonical registry name it maps to.
+ */
+export declare function fontNameKeys(...names: ReadonlyArray<string | null | undefined>): string[];
+/**
+ * Resolves a raw font name against a pool of accepted name keys. Exact matches
+ * win over a match that only adds a trailing weight/style suffix; `undefined`
+ * means nothing in the pool names it. This is the single matcher shared by
+ * outline resolution and the HTML font whitelist.
+ */
+export declare function matchFontName(keys: Iterable<string>, name: string): string | undefined;
+/** True when any key in `keys` names `name` directly, by alias, or by weight/style suffix. */
+export declare function fontNameMatches(keys: Iterable<string>, name: string): boolean;
 export declare function discoverRegisteredFonts(extraDirs?: readonly string[], platform?: SupportedFontPlatform): Promise<DiscoveredFont[]>;
 export declare const FONT_FALLBACKS: Readonly<Record<string, readonly string[]>>;
 /**
@@ -36,7 +52,9 @@ export declare const FONT_FALLBACKS: Readonly<Record<string, readonly string[]>>
  * from the face flags: a code point enters the set only when the face claims the
  * script covering it, which keeps `supportsText` meaningful without re-reading
  * every glyph table of every installed font. Pass `wanted` to restrict the
- * conversion to the families a deck actually names.
+ * conversion to the families a deck actually names; the wanted names are raw
+ * family names as authored, so both sides go through `fontKey` before they are
+ * compared (the family, PostScript name, and registered alias of each face).
  */
 export declare function installedFontsAsDiscovered(faces: readonly InstalledFontFace[], wanted?: ReadonlySet<string>): DiscoveredFont[];
 export declare function registeredFont(name: string): FontDescriptor | undefined;

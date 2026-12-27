@@ -1,15 +1,52 @@
-import { readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
 import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
+import { listInstalledFonts } from '../../src/font-files.ts'
+import { registeredFont } from '../../src/fonts.ts'
 import { createHtmlDeck } from '../../src/html.ts'
 import { writePptOutline } from '../../src/outline.ts'
+import { systemFontDirectories } from '../../src/platform.ts'
+import { QualityRuntime } from '../../src/quality.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
+import { apply as applyTools } from '../../src/tools.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 import { MINIMAL_ART_DIRECTION } from '../fixtures/minimal-art-direction.ts'
 
 const owner = { agentId: 'html-agent', sessionId: 'html-session' }
+
+/** Captures the tool definitions `apply` registers with the minimal runtime the font workflow touches. */
+function captureTools(browser: BrowserRuntime, resources: SessionResourceRegistry, fontDirs: readonly string[]) {
+  const definitions = new Map<string, { execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown> }>()
+  const ctx = {
+    tools: {
+      register(definition: { name: string; execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown> }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      schemas: () => [],
+      restrict() { throw new Error('the fixture registered no inherited tools, so no restriction is expected') },
+    },
+    on: () => () => undefined,
+    effect(factory: () => Generator<() => void>) {
+      const iterator = factory()
+      const first = iterator.next()
+      return () => (first.done ? undefined : first.value())
+    },
+    logger: { warn() {} },
+    pptRuntime: {
+      browser,
+      recordToolSurface() {},
+      canReviewImages: async () => false,
+      quality: new QualityRuntime(undefined, undefined, resources),
+      options: { fontDirs },
+    },
+  }
+  applyTools(ctx as never)
+  return definitions
+}
 
 function deckHtml(extraCss = ''): string {
   return `<!doctype html><html><head><style>
@@ -186,4 +223,64 @@ describe('HTML browser preview and layout validation', () => {
     const result = await createHtmlDeck(browser, owner, workspace.root, outlinePath, mixed)
     expect(result.design_findings).toEqual([])
   })
+
+  it('carries an installed font from ppt_fonts through ppt_outline into html_create', async () => {
+    const systemDir = systemFontDirectories(process.platform)[0]!
+    const names = await readdir(systemDir).catch(() => [] as string[])
+    const candidates = names.filter(name => /\.(?:ttf|otf|ttc)$/iu.test(name)).slice(0, 8)
+    if (candidates.length === 0) return
+    const fontsDir = await mkdtemp(join(tmpdir(), 'dsh-ppt-installed-fonts-'))
+    try {
+      for (const name of candidates) await copyFile(join(systemDir, name), join(fontsDir, basename(name)))
+      const faces = (await listInstalledFonts([fontsDir], 'linux')).filter(face => face.file.startsWith(fontsDir))
+      const face = faces.find(candidate => registeredFont(candidate.family) === undefined && candidate.supportsLatin)
+      if (face === undefined) return
+      const family = face.family
+      const tools = captureTools(browser, resources, [fontsDir])
+      const exec = { agent: { id: owner.agentId, session: { header: { cwd: workspace.root } } } }
+
+      const inventory = await tools.get('ppt_fonts')!.execute({ scope: 'installed', limit: 2000 }, exec) as {
+        scope: string
+        installed_faces: Array<{ family: string }>
+      }
+      expect(inventory.scope).toBe('installed')
+      expect(inventory.installed_faces.map(entry => entry.family)).toContain(family)
+
+      const outline = await tools.get('ppt_outline')!.execute({
+        artifact_title: 'Installed Font Deck',
+        slides: [{
+          page: 1, type: 'content', title: 'Installed font', content: [{ kind: 'point', text: 'A point' }],
+          style: {
+            layout: 'title-content', background: 'light', accent: '#2563EB',
+            title_font: family, body_font: family, visual_direction: 'Simple',
+          },
+        }],
+      }, exec) as { outline_path: string; fonts: string[]; warnings: string[] }
+      expect(outline.fonts).toContain(family)
+      expect(outline.warnings.some(warning => warning.startsWith('FONT_FALLBACK'))).toBe(false)
+      const stored = JSON.parse(await readFile(`${workspace.root}/${outline.outline_path}`, 'utf8')) as Array<{
+        style: { title_font: string; body_font: string }
+      }>
+      expect(stored[0]!.style).toMatchObject({ title_font: family, body_font: family })
+
+      const source = `<!doctype html><html><head><style>
+        html,body{margin:0;padding:0;background:#fff}.ppt-slide{width:1280px;height:720px;position:relative;overflow:hidden;font-family:${JSON.stringify(family)};background:#fff;color:#111}
+        .title{position:absolute;left:80px;top:70px;width:1120px;height:90px;font-size:52px;line-height:1.1}
+        .body{position:absolute;left:80px;top:200px;width:900px;height:160px;font-size:28px;line-height:1.4}
+      </style></head><body><section class="ppt-slide" data-page="1">
+        <h1 class="title" data-ppt-id="title" data-ppt-kind="text" data-ppt-z="2">Installed font</h1>
+        <p class="body" data-ppt-id="body" data-ppt-kind="text" data-ppt-z="1">A point</p>
+      </section></body></html>`
+      const created = await tools.get('html_create')!.execute({ outline_path: outline.outline_path, html: source }, exec) as {
+        page_count: number
+        fonts: string[]
+        preview_paths: string[]
+      }
+      expect(created).toMatchObject({ page_count: 1 })
+      expect(created.fonts).toContain(family)
+      expect(created.preview_paths).toHaveLength(1)
+    } finally {
+      await rm(fontsDir, { recursive: true, force: true })
+    }
+  }, 120_000)
 })

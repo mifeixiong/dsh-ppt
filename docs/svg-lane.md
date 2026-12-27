@@ -73,11 +73,11 @@ ppt_create({ svg_path, outline_path, output_path })
 | `fill="url(#g)"`（径向） | `a:gradFill` + `a:path path="circle"` | 焦点按 `fx/fy` 写进 `fillToRect` |
 | `fill="none"` | `a:noFill` | |
 | `stroke` + `stroke-width` | `a:ln w="EMU"` | 1 px = 9525 EMU |
-| `stroke-dasharray` | `a:prstDash` / `a:custDash` | 常见节奏走预设；任意数组取首对 dash/gap 折成百分比 |
+| `stroke-dasharray` | `a:prstDash` / `a:custDash` | 节奏与线宽恰好匹配 DrawingML 预设倍数（如 4×/3× 线宽为 `dash`）时用预设；否则每个 dash/gap 对写出一个 `<a:ds>`（单位是线宽的 1/1000 百分比，支持多段节奏）；非法值（空、负数、非数值）记为 `SVG_DASH_INVALID` finding 并阻断整稿（最终抛 `SVG_DECK_INVALID`），不静默退成实线 |
 | `stroke-linecap` / `-linejoin` | `cap=` / `a:round/a:bevel/a:miter` | |
 | `data-head` / `data-tail` | `a:headEnd` / `a:tailEnd` | 取值 `none/triangle/stealth/diamond/oval/arrow`；只能用在无填充描边线上 |
 | `opacity` | 形状级 `a:alpha` | 乘进整形状的涂色与描边 |
-| `fill-opacity` / `stroke-opacity` / `rgba()` / `stop-opacity` | 合成到页面底色 | v1 的 `Paint` 没有逐色 alpha 通道：半透明色按页面底色预乘成实色，看起来一致，但不是"可再调透明度"的图层 |
+| `fill-opacity` / `stroke-opacity` / `rgba()` / `stop-opacity` | 涂色内 `<a:alpha>` | 逐色 alpha 与元素级 `opacity` 相乘后写进对应涂色的 `a:alpha`，仍是可再调透明度的原生图层；页面底色只用于对比度计算 |
 | `<text>` / `<tspan>` | 原生文本框 + 多 run | 一行一个文本框，`wrap="none"`，基线按字体度量反解 |
 | `<image href>` | `p:pic` | 只收工件目录内的相对路径 |
 
@@ -98,7 +98,7 @@ ppt_create({ svg_path, outline_path, output_path })
 
 - `x/y` 是 SVG 语义：`x` 按 `text-anchor`（`start/middle/end`）定位，`y` 是**基线**。
 - 换行只有一种写法：给 `<tspan>` 写 `y`，它开始新的一行；不写 `y` 的 `tspan` 只追加 run。
-- `font-size` 必须是 px 数字（不收 `em`/`pt`），最小 `12`；`font-family` 必须在插件批准的字体注册表里，否则报错，装了同族字体时按度量实测宽度，没装则退回保守估算并给一条 warning。
+- `font-size` 必须是 px 数字（不收 `em`/`pt`），最小 `12`；`font-family` 必须在插件批准的字体注册表里，否则报错（HTML 车道与 `ppt_outline` 也接受本机已安装的字体家族，SVG 车道目前仍只收注册表家族），装了同族字体时按度量实测宽度，没装则退回保守估算并给一条 warning。
 - 框宽 = 实测行宽 × 1.06 + 2 px，框高 = 1.2 em；**框顶 = 基线 − 1.2 em × ascent/(ascent+descent)**，这就是 PowerPoint 自己算首行基线的算法。行内不一致时以首 run 的字号为准（这是 v1 的已知限制）。
 
 ### 3.5 渐变
@@ -132,6 +132,8 @@ ppt_create({ svg_path, outline_path, output_path })
 
 **warning** 不阻断：文本与底色对比度不足（正文 < 4.5:1、大字 < 3:1）、元素越出画布超过 1 px、字体没装只能估算宽度、空页。它们会出现在 `ppt_create` 返回的 `warnings` 与 `report.json` 的 `conversion.svg` 里。
 
+`stroke-dasharray` 含空值、负数或非数值长度时记为 `SVG_DASH_INVALID` finding 并阻断整稿（`SVG_DECK_INVALID`），而不是静默退成实线；直接调用 `dashFromArray` 时抛 `SVG_GEOMETRY_INVALID`。
+
 ## 5. 已知边界（v1）
 
 - 没有 mask / clipPath / filter / pattern / `<use>` / marker：需要这些效果的稿子留在 HTML 车道，或在导出前"烘平"成路径。
@@ -141,7 +143,7 @@ ppt_create({ svg_path, outline_path, output_path })
 - 一行文本只有一个字号用于框高计算；混排（一行里 12 px 与 64 px 并排）时框高偏小，极端情况会被裁。
 - 文本宽度在字体未安装时是估算值（`measured:false`）；正式交付前用 `ppt_image` 回渲一页确认。
 - 图片按 `contain` 放置；SVG 的 `preserveAspectRatio="none"` 拉伸语义没有对应实现。
-- 逐色透明度（`fill-opacity`、`rgba()`、`stop-opacity`）会被预乘成页面底色上的实色；形状级的 `opacity` 是原生 alpha。需要"导回去还能调透明度"的图层，请在形状级用 `opacity`。
+- 逐色透明度（`fill-opacity`、`rgba()`、`stop-opacity`）与形状级 `opacity` 都以原生 `a:alpha` 写进 DrawingML（逐色 alpha 与元素 opacity 相乘），导回后仍可调整透明度。
 
 ## 6. 与 ppt-master 的差异
 

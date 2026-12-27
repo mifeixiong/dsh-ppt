@@ -123,6 +123,39 @@ describe('SVG lane', () => {
     })).rejects.toMatchObject({ code: 'SVG_DECK_INVALID' })
   })
 
+  it('writes semi-transparent paints as a:alpha and multi-segment dashes as several a:ds', async () => {
+    const outline = await writePptOutline(workspace.root, 'svg alpha', [SLIDES[0]!])
+    const artifact = outline.artifact_dir
+    const absolute = join(workspace.root, artifact)
+    await writeFile(join(absolute, 'alpha.svg'), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <g data-page="1" data-background="#FFFFFF">
+    <rect x="72" y="64" width="400" height="200" fill="rgba(255, 0, 0, 0.5)" stroke="#00FF00" stroke-width="2" stroke-opacity="0.5" stroke-dasharray="4 2 1 2"/>
+    <rect x="72" y="300" width="400" height="40" fill="none" stroke="#0000FF" stroke-width="2" stroke-dasharray="8 6"/>
+    <text x="72" y="500" font-family="Liter" font-size="40" fill="#000000" fill-opacity="0.5">Alpha</text>
+  </g>
+</svg>`, 'utf8')
+    await createPptxFromSvg({
+      workspace: workspace.root,
+      svg_path: join(artifact, 'alpha.svg'),
+      outline_path: outline.outline_path,
+      output_path: join(artifact, 'alpha.pptx'),
+    })
+
+    const files = unzipSync(new Uint8Array(await readFile(join(absolute, 'alpha.pptx'))))
+    const slide = strFromU8(files['ppt/slides/slide1.xml']!)
+    // rgba fill keeps its hue and carries a:alpha instead of being flattened to pink.
+    expect(slide).toContain('<a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr>')
+    expect(slide).not.toContain('<a:srgbClr val="FF8080"')
+    // stroke-opacity multiplies into the stroke paint alpha.
+    expect(slide).toContain('<a:srgbClr val="00FF00"><a:alpha val="50000"/></a:srgbClr>')
+    // Width 2: a four-length dasharray becomes one a:ds per dash/gap pair.
+    expect(slide).toContain('<a:custDash><a:ds d="200000" sp="100000"/><a:ds d="50000" sp="100000"/></a:custDash>')
+    // 8 6 at width 2 is the DrawingML `dash` rhythm (4x, 3x line width).
+    expect(slide).toContain('<a:prstDash val="dash"/>')
+    // Text alpha rides on the run colour.
+    expect(slide).toContain('<a:srgbClr val="000000"><a:alpha val="50000"/></a:srgbClr>')
+  })
+
   it('rejects a deck that uses a forbidden element', async () => {
     const outline = await writePptOutline(workspace.root, 'svg forbidden', SLIDES.slice(0, 1).map(slide => ({ ...slide, page: 1 })))
     const artifact = outline.artifact_dir

@@ -33,6 +33,8 @@ export interface PptImageRenderOptions {
     /** One-based macOS display selected by the PowerPoint screen-capture fallback. */
     screenIndex?: number;
 }
+/** Basename of a PPTX path without its extension, regardless of extension casing. */
+export declare function pptxBaseName(path: string): string;
 export declare function fontconfigDocument(fontDirs: readonly string[], cacheDir: string): string;
 export declare function pptxPageCount(data: Uint8Array): number;
 export declare class PptImageRuntime {

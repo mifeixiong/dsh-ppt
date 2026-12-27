@@ -1,10 +1,11 @@
 import { isAbsolute } from 'node:path'
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { z } from 'zod'
-import { allocateArtifactDirectory } from './artifacts.ts'
+import { allocateArtifactDirectory, prepareExistingArtifactDirectory } from './artifacts.ts'
+import type { ArtifactPaths } from './artifacts.ts'
 import { artDirectionFindings, validateArtDirection } from './art-direction.ts'
 import type { ArtDirection } from './art-direction.ts'
-import { atomicWriteJson } from './atomic.ts'
+import { atomicWriteFile, atomicWriteJson } from './atomic.ts'
 import { describeIssues, PptError } from './errors.ts'
 import { resolveRegisteredFont, type DiscoveredFont } from './fonts.ts'
 import { workspaceRelative } from './paths.ts'
@@ -246,15 +247,33 @@ export function validatePptOutline(value: unknown): PptOutline {
   })
 }
 
+async function readOptionalFile(path: string): Promise<Uint8Array | undefined> {
+  try {
+    return new Uint8Array(await readFile(path))
+  } catch {
+    return undefined
+  }
+}
+
+async function restoreOptionalFile(path: string, content: Uint8Array | undefined): Promise<void> {
+  try {
+    if (content === undefined) await rm(path, { force: true })
+    else await atomicWriteFile(path, content, { overwrite: true })
+  } catch {
+    // Best-effort rollback; the write error below is the useful one to surface.
+  }
+}
+
 export async function writePptOutline(
   workspace: string,
-  artifactTitle: string,
+  artifactTitle: string | undefined,
   value: unknown,
   outputRoot = 'ppt-output',
   signal?: AbortSignal,
   artDirection?: unknown,
   fontResolution?: OutlineFontResolutionOptions,
   themeId?: string,
+  artifactDir?: string,
 ): Promise<OutlineWriteResult> {
   const validatedOutline = validatePptOutline(value)
   const validatedDesignPlan = artDirection === undefined ? undefined : validateArtDirection(artDirection, validatedOutline.length)
@@ -262,12 +281,33 @@ export async function writePptOutline(
   const resolved = resolveFontPlan(validatedOutline, validatedDesignPlan, fontResolution)
   const outline = resolved.outline
   const designPlan = resolved.designPlan
-  const paths = await allocateArtifactDirectory(workspace, artifactTitle, outputRoot)
+  const reuseDirectory = artifactDir !== undefined && artifactDir.trim().length > 0
+  if (!reuseDirectory && (artifactTitle === undefined || artifactTitle.trim().length === 0)) {
+    throw new PptError('PPT_OUTLINE_INVALID', 'ppt_outline requires artifact_title unless artifact_dir is supplied')
+  }
+  const paths: ArtifactPaths = reuseDirectory
+    ? await prepareExistingArtifactDirectory(workspace, artifactDir.trim(), outputRoot)
+    : await allocateArtifactDirectory(workspace, artifactTitle!, outputRoot)
+  // Snapshot the previous revision so an in-place rewrite that fails halfway
+  // leaves the retryable artifact intact instead of a half-updated pair.
+  const previous = reuseDirectory
+    ? { outline: await readOptionalFile(paths.outline), designPlan: await readOptionalFile(paths.designPlan) }
+    : undefined
   try {
-    await atomicWriteJson(paths.outline, outline, { signal })
-    if (designPlan !== undefined) await atomicWriteJson(paths.designPlan, designPlan, { signal })
+    await atomicWriteJson(paths.outline, outline, { signal, ...(reuseDirectory ? { overwrite: true } : {}) })
+    if (designPlan !== undefined) {
+      await atomicWriteJson(paths.designPlan, designPlan, { signal, ...(reuseDirectory ? { overwrite: true } : {}) })
+    } else if (reuseDirectory) {
+      // Legacy mode owns no plan file; a stale sibling would otherwise be inferred by html_create.
+      await rm(paths.designPlan, { force: true })
+    }
   } catch (error) {
-    await Promise.all([rm(paths.outline, { force: true }), rm(paths.designPlan, { force: true })])
+    if (previous === undefined) {
+      await Promise.all([rm(paths.outline, { force: true }), rm(paths.designPlan, { force: true })])
+    } else {
+      await restoreOptionalFile(paths.outline, previous.outline)
+      await restoreOptionalFile(paths.designPlan, previous.designPlan)
+    }
     throw error
   }
   const typeCounts: Record<string, number> = {}

@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
 import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
@@ -9,6 +9,7 @@ import { createPptx } from '../../src/pptx.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
 import { apply as applyTools } from '../../src/tools.ts'
 import { createPptxFromSvg } from '../../src/svg-lane.ts'
+import { splicePptxPages } from '../../src/patch.ts'
 import { writePptOutline } from '../../src/outline.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 
@@ -268,5 +269,148 @@ describe('ppt_update: per-page patch', () => {
     await expect(update.execute({
       pptx_path: deckArg(), outline_path: outlineArg(), pages: [1], source: 'html', svg_path: `${dirRel}/deck.svg`,
     }, exec)).rejects.toMatchObject({ code: 'PPT_UPDATE_INPUT_INVALID' })
+  })
+})
+
+const CONTENT_TYPES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+  + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+  + '<Default Extension="png" ContentType="image/png"/>'
+  + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+  + '<Default Extension="xml" ContentType="application/xml"/>'
+  + '</Types>'
+
+function relationships(...targets: string[]): string {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + targets.map((target, index) => `<Relationship Id="rId${index + 1}" `
+      + `Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${target}"/>`).join('')
+    + '</Relationships>'
+}
+
+function packageOf(entries: Record<string, string | Uint8Array>): Uint8Array {
+  return zipSync(Object.fromEntries(Object.entries(entries).map(([name, value]) => [
+    name, typeof value === 'string' ? strToU8(value) : value,
+  ])))
+}
+
+function bytesOf(value: number): Uint8Array {
+  return new Uint8Array([value, value, value])
+}
+
+/** Two-page packages that differ only on page 2, with notes parts on that page. */
+function packages(notesRels: { target: string[]; reference: string[] }, absolute = false): {
+  target: Record<string, string | Uint8Array>
+  reference: Record<string, string | Uint8Array>
+} {
+  const media = (name: string): string => (absolute ? `/ppt/media/${name}` : `../media/${name}`)
+  const target: Record<string, string | Uint8Array> = {
+    '[Content_Types].xml': CONTENT_TYPES,
+    'ppt/slides/slide1.xml': '<p:sld>page one original</p:sld>',
+    'ppt/slides/slide2.xml': '<p:sld>page two original</p:sld>',
+    'ppt/slides/_rels/slide1.xml.rels': relationships(media('image1.png')),
+    'ppt/slides/_rels/slide2.xml.rels': relationships(media('image2.png')),
+    'ppt/notesSlides/notesSlide2.xml': '<p:notes>notes original</p:notes>',
+    'ppt/media/image1.png': bytesOf(1),
+    'ppt/media/image2.png': bytesOf(2),
+  }
+  const reference: Record<string, string | Uint8Array> = {
+    '[Content_Types].xml': CONTENT_TYPES,
+    'ppt/slides/slide1.xml': '<p:sld>page one rebuilt</p:sld>',
+    'ppt/slides/slide2.xml': '<p:sld>page two rebuilt</p:sld>',
+    'ppt/slides/_rels/slide1.xml.rels': relationships(media('image1.png')),
+    'ppt/slides/_rels/slide2.xml.rels': relationships(media('image5.png')),
+    'ppt/notesSlides/notesSlide2.xml': '<p:notes>notes rebuilt</p:notes>',
+    'ppt/media/image1.png': bytesOf(1),
+    'ppt/media/image5.png': bytesOf(5),
+  }
+  if (notesRels.target.length > 0) {
+    target['ppt/notesSlides/_rels/notesSlide2.xml.rels'] = relationships(...notesRels.target)
+  }
+  if (notesRels.reference.length > 0) {
+    reference['ppt/notesSlides/_rels/notesSlide2.xml.rels'] = relationships(...notesRels.reference)
+  }
+  return { target, reference }
+}
+
+function unzipped(bytes: Uint8Array): Record<string, Uint8Array> {
+  return unzipSync(bytes)
+}
+
+describe('splicePptxPages media handling', () => {
+  it('remaps media referenced by notesSlide rels, copying or reusing it like slide media', () => {
+    const { target, reference } = packages(
+      { target: ['../slides/slide2.xml', '../media/image2.png'], reference: ['../slides/slide2.xml', '../media/image6.png'] },
+    )
+    // The notes image is new; the slide image shares bytes with the existing image1.png.
+    reference['ppt/slides/_rels/slide2.xml.rels'] = relationships('../media/image5.png')
+    reference['ppt/media/image5.png'] = bytesOf(1)
+    reference['ppt/media/image6.png'] = bytesOf(6)
+    const targetBytes = packageOf(target)
+    const result = splicePptxPages(targetBytes, packageOf(reference), [2])
+    const files = unzipped(result.bytes)
+    const slideRels = strFromU8(files['ppt/slides/_rels/slide2.xml.rels']!)
+    const notesRels = strFromU8(files['ppt/notesSlides/_rels/notesSlide2.xml.rels']!)
+
+    // image5 reuses image1 by content hash; image6 is copied under the next free name.
+    expect(slideRels).toContain('Target="../media/image1.png"')
+    expect(notesRels).toContain('Target="../media/image3.png"')
+    expect(notesRels).toContain('Target="../slides/slide2.xml"')
+    expect(files['ppt/media/image3.png']).toEqual(bytesOf(6))
+    expect(result.report.media.added).toEqual(['image3.png'])
+    expect(result.report.media.reused).toBe(1)
+    // image2 was only referenced by the replaced page and notes: it is pruned.
+    expect(result.report.media.pruned).toEqual(['image2.png'])
+    expect(files['ppt/media/image2.png']).toBeUndefined()
+    expect(files['ppt/media/image1.png']).toEqual(bytesOf(1))
+    // Unpatched slide 1 keeps its exact bytes.
+    expect(files['ppt/slides/slide1.xml']).toEqual(strToU8('<p:sld>page one original</p:sld>'))
+    expect(strFromU8(files['ppt/notesSlides/notesSlide2.xml']!)).toBe('<p:notes>notes rebuilt</p:notes>')
+  })
+
+  it('accepts package-absolute /ppt/media targets in slides and notes rels and keeps their spelling', () => {
+    const { target, reference } = packages(
+      { target: ['/ppt/slides/slide2.xml', '/ppt/media/image2.png'], reference: ['/ppt/slides/slide2.xml', '/ppt/media/image6.png'] },
+      true,
+    )
+    reference['ppt/slides/_rels/slide2.xml.rels'] = relationships('/ppt/media/image5.png')
+    reference['ppt/media/image5.png'] = bytesOf(5)
+    reference['ppt/media/image6.png'] = bytesOf(1)
+    const result = splicePptxPages(packageOf(target), packageOf(reference), [2])
+    const files = unzipped(result.bytes)
+    const slideRels = strFromU8(files['ppt/slides/_rels/slide2.xml.rels']!)
+    const notesRels = strFromU8(files['ppt/notesSlides/_rels/notesSlide2.xml.rels']!)
+
+    expect(slideRels).toContain('Target="/ppt/media/image3.png"')
+    expect(notesRels).toContain('Target="/ppt/media/image1.png"')
+    expect(notesRels).toContain('Target="/ppt/slides/slide2.xml"')
+    expect(files['ppt/media/image3.png']).toEqual(bytesOf(5))
+    expect(result.report.media.added).toEqual(['image3.png'])
+    expect(result.report.media.reused).toBe(1)
+    // The absolute reference from the unpatched slide 1 keeps image1 alive.
+    expect(result.report.media.pruned).toEqual(['image2.png'])
+    expect(files['ppt/media/image1.png']).toEqual(bytesOf(1))
+  })
+
+  it('adds a notes relationship part the target package did not carry', () => {
+    const { target, reference } = packages(
+      { target: [], reference: ['../slides/slide2.xml', '../media/image6.png'] },
+    )
+    reference['ppt/media/image6.png'] = bytesOf(6)
+    const result = splicePptxPages(packageOf(target), packageOf(reference), [2])
+    const files = unzipped(result.bytes)
+    const addedRels = files['ppt/notesSlides/_rels/notesSlide2.xml.rels']
+    expect(addedRels).toBeDefined()
+    // image5 (slide 2) takes image3.png; the notes image6 is copied next.
+    expect(strFromU8(addedRels!)).toContain('Target="../media/image4.png"')
+    expect(files['ppt/media/image4.png']).toEqual(bytesOf(6))
+    expect(result.report.media.added).toEqual(['image3.png', 'image4.png'])
+  })
+
+  it('refuses a notes relationship that points at media the rebuilt deck does not ship', () => {
+    const { target, reference } = packages(
+      { target: ['../slides/slide2.xml', '../media/image2.png'], reference: ['../slides/slide2.xml', '../media/image9.png'] },
+    )
+    expect(() => splicePptxPages(packageOf(target), packageOf(reference), [2]))
+      .toThrowError(/media part it does not ship/u)
   })
 })

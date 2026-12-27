@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { describeIssues } from '../../src/errors.ts'
 import { validatePptOutline } from '../../src/outline.ts'
 
 interface CapturedError {
@@ -55,6 +56,20 @@ describe('PPT outline diagnostics', () => {
     const error = capture(() => validatePptOutline(slides))
     expect(error.message).toMatch(/; \+\d+ more$/u)
     expect(error.message.length).toBeLessThan(2_000)
-    expect(error.details?.issues?.length).toBeGreaterThan(8)
+    // The rendered cap was relaxed from 8 to 20 so a retry sees most of a
+    // multi-slide payload instead of only the first four pages.
+    expect(error.details?.issues?.length).toBeGreaterThan(20)
+    expect(error.message).toMatch(/; \+4 more$/u)
+  })
+
+  it('renders up to twenty issues without truncating the first ten', () => {
+    const issues = Array.from({ length: 12 }, (_, index) => ({ path: ['slides', index, 'style'], message: 'invalid' }))
+    const rendered = describeIssues(issues)
+    expect(rendered).not.toMatch(/more$/u)
+    expect(rendered).toContain('slides.11.style')
+    const capped = describeIssues(Array.from({ length: 25 }, (_, index) => `issue-${index}`))
+    expect(capped).toContain('issue-19')
+    expect(capped).not.toContain('issue-20')
+    expect(capped).toMatch(/; \+5 more$/u)
   })
 })

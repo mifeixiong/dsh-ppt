@@ -9,6 +9,12 @@ function shape(name: string, color: string): string {
   return `<p:sp><p:nvSpPr><p:cNvPr id="2" name="${name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></a:rPr><a:t>${name}</a:t></a:r></a:p></p:txBody></p:sp>`
 }
 
+function shapeWithRuns(name: string, fills: readonly string[]): string {
+  const runs = fills.map((fill, index) =>
+    `<a:r><a:rPr lang="en-US">${fill}</a:rPr><a:t>run ${index}</a:t></a:r>`).join('')
+  return `<p:sp><p:nvSpPr><p:cNvPr id="2" name="${name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p>${runs}</a:p></p:txBody></p:sp>`
+}
+
 function slideXml(body: string): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<p:sld ${NAMESPACE}><p:cSld><p:spTree>${body}</p:spTree></p:cSld></p:sld>`
 }
@@ -31,6 +37,43 @@ describe('text opacity injection', () => {
     const xml = slideXml(shape('ghost', '111827'))
     expect(injectTextOpacity(xml, [{ id: 'ghost', opacity: 1.4 }])).toContain('<a:alpha val="100000"/>')
     expect(injectTextOpacity(xml, [{ id: 'ghost', opacity: -1 }])).toContain('<a:alpha val="0"/>')
+  })
+
+  it('multiplies element opacity into a run colour that already carries an alpha', () => {
+    // pptxgenjs writes an rgba() run colour as a paired <a:srgbClr> with an
+    // <a:alpha> child, not as a self-closing element.
+    const xml = slideXml(shapeWithRuns('ghost', [
+      '<a:solidFill><a:srgbClr val="111827"><a:alpha val="50000"/></a:srgbClr></a:solidFill>',
+      '<a:solidFill><a:srgbClr val="111827"/></a:solidFill>',
+    ]))
+    const output = injectTextOpacity(xml, [{ id: 'ghost', opacity: 0.5 }])
+
+    expect(output).toContain('<a:srgbClr val="111827"><a:alpha val="25000"/></a:srgbClr>')
+    expect(output).toContain('<a:srgbClr val="111827"><a:alpha val="50000"/></a:srgbClr>')
+    expect(output.match(/<a:alpha /gu)).toHaveLength(2)
+    // The existing alpha is updated in place, never duplicated or nested.
+    expect(output).not.toContain('<a:alpha val="50000"/><a:alpha')
+    expect(output).not.toContain('<a:srgbClr val="111827"><a:alpha val="50000"/></a:srgbClr><a:alpha')
+  })
+
+  it('combines each run colour alpha with the element opacity independently', () => {
+    const xml = slideXml(shapeWithRuns('ghost', [
+      '<a:solidFill><a:srgbClr val="FF0000"><a:alpha val="80000"/></a:srgbClr></a:solidFill>',
+      '<a:solidFill><a:srgbClr val="00FF00"><a:alpha val="20000"/></a:srgbClr></a:solidFill>',
+    ]))
+    const output = injectTextOpacity(xml, [{ id: 'ghost', opacity: 0.25 }])
+
+    expect(output).toContain('<a:srgbClr val="FF0000"><a:alpha val="20000"/></a:srgbClr>')
+    expect(output).toContain('<a:srgbClr val="00FF00"><a:alpha val="5000"/></a:srgbClr>')
+  })
+
+  it('keeps other colour transforms and appends alpha when a paired colour has none', () => {
+    const xml = slideXml(shapeWithRuns('ghost', [
+      '<a:solidFill><a:srgbClr val="111827"><a:lumMod val="50000"/></a:srgbClr></a:solidFill>',
+    ]))
+    const output = injectTextOpacity(xml, [{ id: 'ghost', opacity: 0.4 }])
+
+    expect(output).toContain('<a:srgbClr val="111827"><a:lumMod val="50000"/><a:alpha val="40000"/></a:srgbClr>')
   })
 
   it('leaves a shape without a run colour untouched', () => {

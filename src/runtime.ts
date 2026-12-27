@@ -111,8 +111,15 @@ class DefaultPptRuntime implements PptRuntime {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
-    await this.browser.dispose()
-    await this.resources.dispose()
+    // Both services clean up independently; allSettled guarantees a failure in one
+    // (for example a browser that will not close) never skips the other.
+    const settlements = await Promise.allSettled([this.browser.dispose(), this.resources.dispose()])
+    const errors = settlements.filter(result => result.status === 'rejected').map(result => result.reason)
+    if (errors.length > 0) {
+      // Roll back so a caller can retry disposing the services that failed.
+      this.disposed = false
+      throw new AggregateError(errors, `failed to dispose ${errors.length} PPT runtime services`)
+    }
   }
 }
 

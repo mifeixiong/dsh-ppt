@@ -16,6 +16,12 @@
 /** Mirrors the `maxFiles` budget used by the registry scanner in `src/fonts.ts`. */
 export declare const MAX_FONT_FILES = 10000;
 export declare const FONT_FILE_EXTENSIONS: readonly string[];
+/**
+ * Unified CJK span shared with the coverage shim in `src/fonts.ts`: CJK
+ * Extension A (U+3400) through the end of CJK Unified Ideographs (U+9FFF).
+ */
+export declare const CJK_FIRST = 13312;
+export declare const CJK_LAST = 40959;
 export interface InstalledFontFace {
     family: string;
     subfamily: string;
@@ -65,6 +71,17 @@ export declare function pitchFamilyFromPanose(panose: readonly number[] | null, 
  * share one buffer read and one sha256.
  */
 export declare function listInstalledFonts(extraDirs?: readonly string[], platform?: NodeJS.Platform): Promise<InstalledFontFace[]>;
+export interface InstalledFontFamily {
+    family: string;
+    postscriptName: string | null;
+}
+/**
+ * Enumerates the family names installed on this machine without reading, hashing,
+ * or probing glyph coverage of every font file. HTML validation only needs to
+ * know which families a deck may legally declare; the full `listInstalledFonts`
+ * inventory is far more expensive on a host with hundreds of fonts.
+ */
+export declare function listInstalledFontFamilies(extraDirs?: readonly string[], platform?: NodeJS.Platform): Promise<InstalledFontFamily[]>;
 export interface FontLookupResult {
     family: string;
     matched: InstalledFontFace | undefined;

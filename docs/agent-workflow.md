@@ -8,15 +8,16 @@
 
 ---
 
-## 0. 先看硬边界：PPT 模式的工具面是 22 项核心 + 一条可选的 Office 文档车道
+## 0. 先看硬边界：PPT 模式的工具面是 23 项核心 + 一条可选的 Office 文档车道
 
-下表的每个工具名都来自 `src/schemas.ts`：核心 21 项是 `PPT_CORE_TOOL_NAMES`，文档车道 7 项是 `PPT_OFFICE_TOOL_NAMES`，两者并集 `PPT_MODE_TOOL_NAMES` 就是 PPT 模式的允许面。
+下表的每个工具名都来自 `src/schemas.ts`：核心 23 项是 `PPT_CORE_TOOL_NAMES`，文档车道 7 项是 `PPT_OFFICE_TOOL_NAMES`，两者并集 `PPT_MODE_TOOL_NAMES` 就是 PPT 模式的允许面。
 
 | 工具 | 用途 |
 | :--- | :--- |
 | `read` | 读文本文件 |
 | `write` | 新建或整份替换文本文件 |
 | `edit` | 定点改文本文件 |
+| `apply_patch` | 用统一补丁格式批量新增、修改或删除文本文件（DSH 0.4 的 `dsh-tool-fs` 与 `read` / `write` / `edit` 同组注册） |
 | `read_image` | 把 PNG/JPEG/WebP/GIF 读进上下文（审稿靠它） |
 | `todo_write` | 列任务清单，显示进度 |
 | `ask_user_question` | 用途、受众、页数、语言、品牌等澄清 |
@@ -28,8 +29,8 @@
 | `browser_click` | 点 `browser_find` 返回的引用 |
 | `browser_scroll_down` / `browser_scroll_up` | 在只读研究页里滚动 |
 | `image_search` | 免费匿名的 Openverse 检索，自动回退 Wikimedia Commons；不需要 API key |
-| `ppt_fonts` | 只读查询**插件批准注册表内当前可用**的字体（不是本机全量字体清单） |
-| `ppt_themes` | 只读查询内置主题库：目录、单套完整配方（配色、排印规则、签名手法、海报排印方案、生成式纹样、禁用习惯、素材处理、渐变）、按页型展开的逐页视觉方案（构图、疏密、底色角色、标题处理、帧策略、具体色值、可选渐变与 poster_move），以及按 `motif_id` 生成的 SVG 纹样 |
+| `ppt_fonts` | 查询字体：默认 `scope=registry` 返回插件批准注册表与推荐；`scope=installed` 额外返回本机全部已安装字体面（PANOSE、字距族、字符集、字重、字形数、嵌入许可，CJK 覆盖按 U+3400–U+9FFF 统计，默认最多 200 个、可用 `limit` 调到 2000）。**它不是纯只读工具**：带 `install_path` 且未设 `dry_run: true` 时会把字体文件安装到当前用户字体目录（Windows 还会写 HKCU 注册表） |
+| `ppt_themes` | 只读查询内置主题库：无参数调用返回目录；带 `theme_id` 时只返回该主题的完整配方（配色、排印规则、签名手法、海报排印方案、生成式纹样、禁用习惯、素材处理、渐变），不再附带全量目录；`page_types` 返回按页型展开的逐页视觉方案（构图、疏密、底色角色、标题处理、帧策略、具体色值、可选渐变与 poster_move）；`motif_id` 返回生成的 SVG 纹样。`motif_id` 与 `page_types` 互斥 |
 | `ppt_outline` | 校验大纲与 Art Direction，原子生成 `outline.json` 与 `design-plan.json`；给了 `theme_id` 时同时校验主题一致性 |
 | `html_create` | 校验 HTML，支持 `html` 或同目录 `draft_path`，写入 `deck.html` 与逐页预览 |
 | `ppt_create` | 转换 HTML 或 SVG 设计稿；出稿恰好需要一个源。也负责 `finalize_visual_review=true` |
@@ -46,6 +47,8 @@
 
 车道边界：`ppt_create` 在 PPT 模式里永远是本插件的出稿管线（同名工具被预设作用域遮蔽），office 的 `ppt_create` 只在其他预设里可用；`ppt_read` 读的是既有文件的文字与几何，不是渲染证据，视觉判断仍以 `ppt_image` 为准。车道缺席时（headless、或 profile 没挂 office bundle）不要声称能写 docx/xlsx。
 
+headless 组合说明：`dsh --profile headless` 保留 DSH 的 stock headless runner（stdin、`--json`、`--session-id`、权限/审批选项、`--add-dir`、输出与退出码由它负责）。PPT 组合由 `cordis.patch.yml` 的 headless-only 行提供：persona、`ask_user_question`、`tool-todo` / `tool-web` 配置在 host 面，`ppt-tools` 由 `@mifeixiong/dsh-ppt/headless` 桥接行在每个顶层 Agent 作用域挂载并校验；会话不记录 agent preset，所以 `--session-id` 可以续跑。headless 工具面为 23 项核心工具，没有 Office 文档车道。
+
 ### 0.1 默认使用 HTML 设计稿
 
 逐页选择视觉锚点与本地资产，按大纲和 Art Direction 写 HTML，然后校验预览、转 PPTX、审看成品。
@@ -56,8 +59,8 @@
 
 两条必须记住的限制：
 
-1. **PPT 模式本身不含「派生 teammate」或跨 agent 通信的工具。** 上表 22 项核心工具里没有派生、消息投递、共享任务板这一类工具。分工是**会话层编排**——由具备 Agent Teams 的会话派生子 agent，或人工并行开多个会话。插件不负责调度，只负责给出这 22 项核心工具、可选的 7 项文档车道和一套强校验的工件契约。角色之间的隔离靠任务书里的写入范围约定，不靠工具面隔离。
-2. 无论角色怎么划，**能用的工具都不会超出上表**。表外工具调用不会成功。
+1. **PPT 模式本身不含「派生 teammate」或跨 agent 通信的工具。** 上表 23 项核心工具里没有派生、消息投递、共享任务板这一类工具。分工是**会话层编排**——由具备 Agent Teams 的会话派生子 agent，或人工并行开多个会话。插件不负责调度，只负责给出这 23 项核心工具、可选的 7 项文档车道和一套强校验的工件契约。角色之间的隔离靠任务书里的写入范围约定，不靠工具面隔离。
+2. 无论角色怎么划，**能用的工具都不会超出上表**。继承自宿主但不在允许面内的工具会在挂载时被 deny；后续由其他插件挂载的外来工具也会在审计时被动态 deny 并记录告警（`run_code` 是宿主 PTC 传输，不在审计范围内），表外工具调用不会成功。
 
 ---
 
@@ -78,7 +81,7 @@ ppt-output/<title-slug>/          ← <root>，下称工件目录
   visual-review.json              ← 人工/模型审稿结论
 ```
 
-`<title-slug>` 由 `artifact_title` 归一化而来；同名目录已存在时自动加 `-2`、`-3`。
+`<title-slug>` 由 `artifact_title` 归一化而来；同名目录已存在时自动加 `-2`、`-3`。校验失败重试时把上次返回的 `artifact_dir` 传给 `ppt_outline`，会原地重写 `outline.json` / `design-plan.json`，不再分配 `-2` / `-3` 目录（见 4.1）。
 
 框架定稿**之前**没有工件目录，所以三个子角色一律在暂存区工作：
 
@@ -127,7 +130,7 @@ ppt-output/_staging/<topic>/
 | :--- | :--- |
 | 输入 | 用户需求；材料 agent 的 `sources.md` / `facts.json`；搜图 agent 的候选池（用来判断哪几页适合上图片锚点） |
 | 输出 | `ppt-output/_staging/<topic>/frame/outline-payload.json`（slides 数组，每页恰好 `page`、`type`、`title`、`content`、`style`）与 `frame/art-direction.json`（deck 级 concept/audience_effect/palette/typography/rhythm + 逐页 Art Direction） |
-| 工具 | `read`、`write`、`ppt_themes`、`ppt_fonts`、`web_search`（补背景）、`python`（配平篇幅与数据） |
+| 工具 | `read`、`write`、`ppt_themes`、`ppt_fonts`（只做查询，不传 `install_path`——安装字体会写用户字体目录，不属于框架 agent 的写入范围）、`web_search`（补背景）、`python`（配平篇幅与数据） |
 | 写入边界 | 只写 `frame/` 子目录 |
 | 禁止 | 不调用 `ppt_outline`、`html_create`、`ppt_create`、`ppt_image`；不写 `deck.html`；不把候选池里的具体文件当成 `asset` 引用 |
 
@@ -147,7 +150,7 @@ ppt-output/_staging/<topic>/
 
 1. `art_direction.slides` 的页数必须等于大纲页数，`page` 必须从 1 连续递增。
 2. `rhythm.background_sequence` 必须逐页对上该页的 `background_role`（数量和顺序都要一致）。
-3. `typography` 的四个角色（display / body / latin / code）的字体族必须来自 `ppt_fonts` 返回的批准注册表；给了表外字体会被确定性替换，替换结果以 `ppt_outline` 返回值为准。
+3. `typography` 的四个角色（display / body / latin / code）的字体族必须来自 `ppt_fonts` 返回的批准注册表或 `scope=installed` 返回的本机已安装字体家族（本机已安装家族现在可直接指定，支持族名、PostScript 名与字重/样式后缀）；既不在注册表、本机也没安装的字体族会被确定性替换，替换结果以 `ppt_outline` 返回值为准。
 
 还有两条会被质量层记为设计告警，别踩：`frame_policy = grouped` 的页数别超过 `rhythm.max_grouped_frame_slides`；相邻页不要连续重复同一种 `composition`，除非该页显式标了「有意重复」。
 
@@ -157,7 +160,7 @@ ppt-output/_staging/<topic>/
 | :--- | :--- |
 | 输入 | 三方产物 + 澄清结论 |
 | 输出 | `<root>/outline.json`、`design-plan.json`、`deck.html`、`deck.pptx`、`preview/**`、`report.json`、`visual-review.json` |
-| 工具 | 全部 22 项核心工具，外加宿主挂载 `dsh-office-tools` 时的 7 项文档车道；**但只有主 agent 调用 `ppt_outline`、`html_create`、`ppt_create`、`ppt_image`** |
+| 工具 | 全部 23 项核心工具，外加宿主挂载 `dsh-office-tools` 时的 7 项文档车道；**但只有主 agent 调用 `ppt_outline`、`html_create`、`ppt_create`、`ppt_image`** |
 | 写入边界 | 工件目录的唯一 owner |
 | 禁止 | 手写或手改 `outline.json` / `design-plan.json` / `deck.html` / `report.json`；手工修补 OOXML；用 `rasterize-element` 兜底（除非用户显式授权） |
 
@@ -200,6 +203,8 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 ### 4.1 Gate C：`ppt_outline` 的返回值要逐项看
 
 `ppt_outline` 成功后会返回：`artifact_dir`、`outline_path`、`design_plan_path`（带 Art Direction 时才有）、`design_status`（`directed` 或 `legacy`）、`page_count`、`type_counts`、`fonts`、`warnings`、`blocking_warnings`。
+
+校验失败需要重试时，把上次返回的 `artifact_dir` 作为入参传回 `ppt_outline`（此时 `artifact_title` 可省略）：插件会原地重写同一目录的 `outline.json` / `design-plan.json`，不会产生 `-2` / `-3` 孤儿目录；已有 `assets/source-manifest.json` 保持不变。
 
 判断条件：
 
@@ -244,6 +249,8 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 
 所以审稿顺序是：先 `read_image` 看完全部联系表，再看封面、目录、数据页、复杂对比页、结束页，再看 `artifacts.high_risk_previews`（机器结构层或自动视觉层报过告警的那几页，由 `ppt_image` 从逐页图里复制出来）。看得不完整就不要写 `passed`——写 `not_available` 比写假通过诚实，而且 finalize 接受它。
 
+finalize 不重建 PPTX：`ppt_create(finalize_visual_review=true)` 只校验 `visual-review.json` 并重算四层质量报告。因此它与非空 `effects` 数组互斥，同时传入会以 `PPT_CREATE_INPUT_INVALID` 报错；要改动效请用 `html_path` / `svg_path` 重新出稿。
+
 ---
 
 ## 5. 降级路径
@@ -265,8 +272,8 @@ Gate H  read_image 逐页审稿 → write visual-review.json → ppt_create(...,
 | 故障 | 判断信号 | 降级动作 |
 | :--- | :--- | :--- |
 | 回渲后端不可用 | `ppt_image` 结果里 render 层为 `not_available`，且各后端尝试都失败 | `model_visual` 只能记 `not_available`，总体状态停在 `unverified`；交付说明里明确写「未回渲验证」，附 HTML 预览图 |
-| 字体不在批准注册表内 | `ppt_outline` 的字体替换告警；或 `html_create` 报缺少依赖 | 一律采用 `ppt_outline` 返回的最终字体，不自行指定 |
-| Art Direction 校验失败 | `PPT_ART_DIRECTION_INVALID`（页数不匹配、`background_sequence` 与逐页 `background_role` 不一致、字体族不在注册表等） | 按返回的 issues 逐条改，重新调 `ppt_outline`；不复用半成品 |
+| 字体既不在批准注册表、本机也未安装 | `ppt_outline` 的字体替换告警；或 `html_create` 报 `PPT_DEPENDENCY_MISSING` | 一律采用 `ppt_outline` 返回的最终字体，不自行指定；需要新字体时先用 `ppt_fonts(install_path=...)` 安装到本机 |
+| Art Direction 校验失败 | `PPT_ART_DIRECTION_INVALID`（页数不匹配、`background_sequence` 与逐页 `background_role` 不一致、字体族既不在注册表也未安装等） | 按返回的 issues 逐条改，重新调 `ppt_outline`；不复用半成品 |
 | 大纲有 chart 但数据未落实 | `html_create` 报「大纲里仍有数据待补的 chart」 | 回框架 agent 补 `data_ref` 或同页 `data` 项，或把这页降级为 `point` |
 | 材料不可得 | 材料 agent 交不出带来源的事实 | 降级为「只用用户提供的材料」，交付说明里标注来源缺失，绝不编造 |
 | 需要重做某几页 | 用户给出页码或逐页审稿标记 | 修订原设计稿；HTML 重新验证并刷新预览，再调用 `ppt_update` |

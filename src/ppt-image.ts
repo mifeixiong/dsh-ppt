@@ -168,6 +168,13 @@ on zeroPad(pageNumber)
 end zeroPad
 `
 
+const PPTX_EXTENSION = /\.pptx$/iu
+
+/** Basename of a PPTX path without its extension, regardless of extension casing. */
+export function pptxBaseName(path: string): string {
+  return basename(path).replace(PPTX_EXTENSION, '')
+}
+
 function xmlEscape(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
 }
@@ -277,7 +284,7 @@ export class PptImageRuntime {
   ): Promise<PptImageResult> {
     throwIfAborted(signal)
     const pptxPath = await resolveWorkspacePath(workspace, pptxPathInput, { mustExist: true, kind: 'file' })
-    if (!pptxPath.toLowerCase().endsWith('.pptx')) throw new PptError('PPT_PATH_INVALID', 'ppt_image requires a .pptx file')
+    if (!PPTX_EXTENSION.test(pptxPath)) throw new PptError('PPT_PATH_INVALID', 'ppt_image requires a .pptx file')
     const bytes = new Uint8Array(await readFile(pptxPath))
     const pageCount = pptxPageCount(bytes)
     const hash = createHash('sha256').update(bytes).digest('hex')
@@ -345,7 +352,7 @@ export class PptImageRuntime {
           normalized.push(target)
         }
         for (const name of await readdir(outputDirectory)) {
-          if (/^page-\d+\.png$/u.test(name)) await rm(join(outputDirectory, name), { force: true })
+          if (/^page-\d+\.png$/u.test(name)) await rm(join(outputDirectory, name), { force: true, maxRetries: 10, retryDelay: 100 })
         }
         const imagePaths: string[] = []
         for (let index = 0; index < normalized.length; index += 1) {
@@ -355,7 +362,7 @@ export class PptImageRuntime {
         }
         const contactRoot = dirname(outputDirectory)
         for (const name of await readdir(contactRoot)) {
-          if (/^contact-sheet-\d+\.png$/u.test(name)) await rm(join(contactRoot, name), { force: true })
+          if (/^contact-sheet-\d+\.png$/u.test(name)) await rm(join(contactRoot, name), { force: true, maxRetries: 10, retryDelay: 100 })
         }
         const contactSheets = await createContactSheets(workspace, imagePaths, contactRoot, signal)
         const warnings = available.captureMethod === 'screen-capture'
@@ -377,8 +384,14 @@ export class PptImageRuntime {
         if (signal?.aborted) throwIfAborted(signal)
         attempts.push({ backend, capture_method: available.captureMethod, status: 'failed', message: safeErrorMessage(error) })
       } finally {
-        untrack()
-        await rm(temporary, { recursive: true, force: true })
+        // Windows can briefly hold renderer file handles, so retry the removal; only
+        // untrack after it succeeds, otherwise the session registry retries on release.
+        try {
+          await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+          untrack()
+        } catch {
+          // Keep the path tracked for the session cleanup retry.
+        }
       }
     }
     return {
@@ -518,7 +531,7 @@ export class PptImageRuntime {
     if (convert.enforcement !== 'full') throw new PptError('PPT_RENDER_FAILED', 'LibreOffice sandbox enforcement is partial')
     const converted = await runCollected(this.subprocess!, convert.argv, { cwd: dirname(pptxPath), signal, timeoutMs: 60_000, maxOutputBytes: 32_768, env: renderEnv })
     if (converted.exitCode !== 0) throw new PptError('PPT_RENDER_FAILED', processFailure('LibreOffice', converted.exitCode, converted.stdout, converted.stderr))
-    const pdf = join(pdfDirectory, `${basename(pptxPath, '.pptx')}.pdf`)
+    const pdf = join(pdfDirectory, `${pptxBaseName(pptxPath)}.pdf`)
     await access(pdf)
     const raster = await this.sandbox!.confine([
       available.executables.pdftoppm!, '-png', '-r', '96', '-scale-to-x', '1280', '-scale-to-y', '720', '-cropbox', pdf, join(rawDirectory, 'page'),

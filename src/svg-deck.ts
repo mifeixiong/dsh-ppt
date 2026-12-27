@@ -49,6 +49,8 @@ export interface SvgTextStyle {
   italic: boolean
   /** `RRGGBB` */
   color: string
+  /** Paint alpha 0..1, emitted as DrawingML `a:alpha` instead of being flattened. */
+  alpha: number
   letterSpacingPx: number
   lineHeightPx: number
   anchor: 'start' | 'middle' | 'end'
@@ -61,6 +63,8 @@ export interface SvgTextRun {
   fontWeight: number
   italic: boolean
   color: string
+  /** Paint alpha 0..1, emitted as DrawingML `a:alpha` instead of being flattened. */
+  alpha: number
 }
 
 export interface SvgTextLine {
@@ -229,7 +233,7 @@ interface ElementLocation {
 interface PageState {
   page: number
   index: number
-  /** Flattened `RRGGBB`; paints are composited against this. */
+  /** Flattened `RRGGBB`; only the contrast check composites paints against this. */
   background: string
   names: Set<string>
 }
@@ -372,10 +376,9 @@ function parseColorValue(raw: string): ColorValue | undefined {
 }
 
 /**
- * Composite a translucent paint over the page background. DrawingML carries one
- * alpha per paint while `fill-opacity`, `stop-opacity` and `rgba()` alphas are
- * per colour, so translucent colours are flattened against the page: the
- * rendered colour stays exact on that page and the shape stays self-contained.
+ * Composite a translucent paint over the page background. Paints keep their own
+ * alpha in DrawingML (`a:alpha`), so this is only used where a single opaque
+ * colour is needed for a contrast ratio, never to rewrite the emitted colour.
  */
 function flattenColor(color: ColorValue, background: string): string {
   const alpha = Math.max(0, Math.min(1, color.alpha))
@@ -388,6 +391,16 @@ function flattenColor(color: ColorValue, background: string): string {
     return front * alpha + behind * (1 - alpha)
   }
   return `${byteToHex(mix(0))}${byteToHex(mix(1))}${byteToHex(mix(2))}`
+}
+
+/** Apply `fill-opacity` / `stroke-opacity` to a paint without flattening it. */
+function withPaintOpacity(paint: Paint, opacity: number): Paint {
+  if (opacity >= 1 || paint.type === 'none') return paint
+  if (paint.type === 'solid') return { ...paint, alpha: (paint.alpha ?? 1) * opacity }
+  return {
+    ...paint,
+    stops: paint.stops.map(stop => ({ ...stop, alpha: (stop.alpha ?? 1) * opacity })),
+  }
 }
 
 function relativeLuminance(hex: string): number {
@@ -505,7 +518,7 @@ class SvgDeckParser {
       .filter(finding => finding.severity === 'error')
       .map(finding => SvgDeckParser.formatFinding(finding))
     if (issues.length === 0) return
-    throw new PptError('SVG_DECK_INVALID', describeIssues(issues, 8), { details: { issues } })
+    throw new PptError('SVG_DECK_INVALID', describeIssues(issues, 20), { details: { issues } })
   }
 
   /* ------------------------------ structure ------------------------------ */
@@ -938,7 +951,7 @@ class SvgDeckParser {
     return { offset, color: color.hex, alpha: color.alpha }
   }
 
-  private buildGradientPaint(id: string, state: PageState, where: ElementLocation): Paint | undefined {
+  private buildGradientPaint(id: string, where: ElementLocation): Paint | undefined {
     const definition = this.gradients.get(id)
     if (definition === undefined) {
       this.error('SVG_GRADIENT_MISSING', `gradient "#${id}" is not defined in <defs>`, where)
@@ -947,7 +960,8 @@ class SvgDeckParser {
     if (definition.stops.length < 2) return undefined
     const stops: GradientStop[] = definition.stops.map(stop => ({
       offset: stop.offset,
-      color: flattenColor({ hex: stop.color, alpha: stop.alpha }, state.background),
+      color: stop.color,
+      ...(stop.alpha < 1 ? { alpha: stop.alpha } : {}),
     }))
     if (definition.kind === 'linear') {
       const dx = definition.x2 - definition.x1
@@ -964,11 +978,11 @@ class SvgDeckParser {
 
   /* -------------------------------- paints ------------------------------- */
 
-  private readPaint(node: XmlElement, name: string, state: PageState, where: ElementLocation, fallback: ColorValue | 'none'): Paint {
+  private readPaint(node: XmlElement, name: string, where: ElementLocation, fallback: ColorValue | 'none'): Paint {
     const raw = attributeOf(node, name)
     if (raw === undefined) {
       if (fallback === 'none') return { type: 'none' }
-      return { type: 'solid', color: flattenColor(fallback, state.background) }
+      return { type: 'solid', color: fallback.hex, ...(fallback.alpha < 1 ? { alpha: fallback.alpha } : {}) }
     }
     const value = raw.trim()
     const lower = value.toLowerCase()
@@ -983,7 +997,7 @@ class SvgDeckParser {
         this.error('SVG_PAINT_INVALID', `unsupported ${name} value "${raw}"; use url(#gradientId)`, where)
         return { type: 'none' }
       }
-      return this.buildGradientPaint(id, state, where) ?? { type: 'none' }
+      return this.buildGradientPaint(id, where) ?? { type: 'none' }
     }
     const color = parseColorValue(value)
     if (color === undefined) {
@@ -994,22 +1008,27 @@ class SvgDeckParser {
       )
       return { type: 'none' }
     }
-    return { type: 'solid', color: flattenColor(color, state.background) }
+    return { type: 'solid', color: color.hex, ...(color.alpha < 1 ? { alpha: color.alpha } : {}) }
   }
 
   private readOpacity(node: XmlElement, where: ElementLocation): number | undefined {
-    const raw = attributeOf(node, 'opacity')
+    const value = this.readOpacityAttribute(node, 'opacity', where)
+    return value === undefined || value === 1 ? undefined : value
+  }
+
+  private readOpacityAttribute(node: XmlElement, name: string, where: ElementLocation): number | undefined {
+    const raw = attributeOf(node, name)
     if (raw === undefined) return undefined
     const value = parseNumber(raw)
     if (value === undefined) {
-      this.error('SVG_ATTRIBUTE_VALUE', `opacity must be a number, found "${raw}"`, where)
+      this.error('SVG_ATTRIBUTE_VALUE', `${name} must be a number, found "${raw}"`, where)
       return undefined
     }
     if (value < 0 || value > 1) {
-      this.error('SVG_ATTRIBUTE_VALUE', `opacity must be between 0 and 1, found "${raw}"`, where)
+      this.error('SVG_ATTRIBUTE_VALUE', `${name} must be between 0 and 1, found "${raw}"`, where)
       return undefined
     }
-    return value === 1 ? undefined : value
+    return value
   }
 
   private readArrows(node: XmlElement, fill: Paint, where: ElementLocation): ArrowSpec {
@@ -1035,8 +1054,8 @@ class SvgDeckParser {
     return value as ArrowEnd
   }
 
-  private readStroke(node: XmlElement, state: PageState, where: ElementLocation, arrows: ArrowSpec): StrokeSpec | undefined {
-    const paint = this.readPaint(node, 'stroke', state, where, 'none')
+  private readStroke(node: XmlElement, where: ElementLocation, arrows: ArrowSpec): StrokeSpec | undefined {
+    const paint = this.readPaint(node, 'stroke', where, 'none')
     const hasEnds = arrows.head !== 'none' || arrows.tail !== 'none'
     if (paint.type === 'none') {
       if (hasEnds) this.error('SVG_ARROW_NO_STROKE', 'line ends require a visible stroke', where)
@@ -1088,11 +1107,19 @@ class SvgDeckParser {
   /* ------------------------------- shapes -------------------------------- */
 
   private readShape(node: XmlElement, state: PageState, out: SvgElement[], where: ElementLocation): void {
-    const fill = this.readPaint(node, 'fill', state, where, { hex: '000000', alpha: 1 })
+    const fillOpacity = this.readOpacityAttribute(node, 'fill-opacity', where)
+    const fill = withPaintOpacity(
+      this.readPaint(node, 'fill', where, { hex: '000000', alpha: 1 }),
+      fillOpacity ?? 1,
+    )
     const arrows = this.readArrows(node, fill, where)
-    const stroke = this.readStroke(node, state, where, arrows)
+    const stroke = this.readStroke(node, where, arrows)
+    const strokeOpacity = this.readOpacityAttribute(node, 'stroke-opacity', where)
+    const paintedStroke = stroke === undefined || strokeOpacity === undefined || strokeOpacity >= 1
+      ? stroke
+      : { ...stroke, paint: withPaintOpacity(stroke.paint, strokeOpacity) }
     const opacity = this.readOpacity(node, where)
-    const paints: ShapePaints = { fill, ...(stroke === undefined ? {} : { stroke }), ...(opacity === undefined ? {} : { opacity }) }
+    const paints: ShapePaints = { fill, ...(paintedStroke === undefined ? {} : { stroke: paintedStroke }), ...(opacity === undefined ? {} : { opacity }) }
     if (node.name === 'rect' || node.name === 'circle' || node.name === 'ellipse' || node.name === 'line') {
       const geometry = this.readPresetGeometry(node, where)
       if (geometry === undefined) return
@@ -1366,7 +1393,8 @@ class SvgDeckParser {
           fontSizePx: style.fontSizePx,
           fontWeight: style.fontWeight,
           italic: style.italic,
-          color: flattenColor({ hex: style.fillHex, alpha: style.fillAlpha }, state.background),
+          color: style.fillHex,
+          alpha: style.fillAlpha,
         })
       }
       lines.push({ baselineY: rawLine.baselineY, runs, width, ascent, descent })
@@ -1402,7 +1430,8 @@ class SvgDeckParser {
       fontSizePx: base.fontSizePx,
       fontWeight: base.fontWeight,
       italic: base.italic,
-      color: flattenColor({ hex: base.fillHex, alpha: base.fillAlpha }, state.background),
+      color: base.fillHex,
+      alpha: base.fillAlpha,
       letterSpacingPx: base.letterSpacingPx,
       lineHeightPx,
       anchor,
@@ -1422,7 +1451,9 @@ class SvgDeckParser {
     for (const line of lines) {
       for (const run of line.runs) {
         const threshold = isLargeText(run.fontSizePx, run.fontWeight) ? 3 : 4.5
-        const ratio = contrastRatio(run.color, state.background)
+        // Contrast is a rendered-colour property, so the translucent run colour
+        // is composited over the page background for this check only.
+        const ratio = contrastRatio(flattenColor({ hex: run.color, alpha: run.alpha }, state.background), state.background)
         if (ratio >= threshold - 1e-9) continue
         if (worst === undefined || ratio < worst.ratio) {
           worst = { ratio, threshold, size: run.fontSizePx, weight: run.fontWeight }
@@ -1544,8 +1575,9 @@ class SvgDeckParser {
       }
     }
 
-    // Text has no stroke and no ShapeSpec to carry opacity, so element opacity is
-    // composited into the fill colour exactly as fill-opacity is.
+    // Text has no stroke and no ShapeSpec, so element opacity composes into the
+    // run's fill alpha exactly as fill-opacity does; the alpha is emitted as
+    // `a:alpha` on the run colour instead of being flattened into a solid hue.
     const opacityRaw = attributeOf(element, 'opacity')
     if (opacityRaw !== undefined) {
       const opacity = parseNumber(opacityRaw)

@@ -65,9 +65,11 @@ function baseStyle(): ElementStyleIR {
   }
 }
 
-function cssColor(hex: string): string {
+function cssColor(hex: string, alpha = 1): string {
   const value = hex.replace(/^#/u, '')
-  return `rgb(${Number.parseInt(value.slice(0, 2), 16)}, ${Number.parseInt(value.slice(2, 4), 16)}, ${Number.parseInt(value.slice(4, 6), 16)})`
+  const channels = `${Number.parseInt(value.slice(0, 2), 16)}, ${Number.parseInt(value.slice(2, 4), 16)}, ${Number.parseInt(value.slice(4, 6), 16)}`
+  const clamped = Math.max(0, Math.min(1, alpha))
+  return clamped >= 1 ? `rgb(${channels})` : `rgba(${channels}, ${clamped})`
 }
 
 function textRuns(line: SvgTextLine): TextRunIR[] {
@@ -77,7 +79,7 @@ function textRuns(line: SvgTextLine): TextRunIR[] {
     fontSizePx: run.fontSizePx,
     fontWeight: run.fontWeight,
     fontStyle: run.italic ? 'italic' : 'normal',
-    color: cssColor(run.color),
+    color: cssColor(run.color, run.alpha),
     textDecoration: 'none',
   }))
 }
@@ -104,7 +106,7 @@ function textElements(element: SvgTextElement, startIndex: number): ElementIR[] 
       fontSizePx: size,
       fontWeight: line.runs[0]?.fontWeight ?? element.style.fontWeight,
       fontStyle: line.runs[0]?.italic === true ? 'italic' : 'normal',
-      color: cssColor(line.runs[0]?.color ?? element.style.color),
+      color: cssColor(line.runs[0]?.color ?? element.style.color, line.runs[0]?.alpha ?? element.style.alpha),
       lineHeightPx: natural,
       letterSpacingPx: element.style.letterSpacingPx,
     }

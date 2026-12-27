@@ -1,10 +1,35 @@
-import { readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { validatePptOutline, writePptOutline } from '../../src/outline.ts'
+import { apply as applyTools } from '../../src/tools.ts'
 import { MINIMAL_OUTLINE } from '../fixtures/minimal-outline.ts'
 import { MINIMAL_ART_DIRECTION } from '../fixtures/minimal-art-direction.ts'
 import { createTestWorkspace } from '../helpers/workspace.ts'
 import type { DiscoveredFont } from '../../src/fonts.ts'
+
+async function symlinksSupported(kind: 'file' | 'dir'): Promise<boolean> {
+  const probe = await createTestWorkspace('dsh-ppt-outline-symlink-probe-')
+  try {
+    if (kind === 'file') {
+      await writeFile(join(probe.root, 'target.txt'), 'x')
+      await symlink(join(probe.root, 'target.txt'), join(probe.root, 'link.txt'), 'file')
+    } else {
+      await mkdir(join(probe.root, 'target-dir'))
+      await symlink(join(probe.root, 'target-dir'), join(probe.root, 'link-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    await probe.cleanup()
+  }
+}
+
+// Windows only allows file symlinks for elevated or developer-mode users;
+// directory junctions work everywhere. Each case runs where its link type works.
+const canSymlinkFile = await symlinksSupported('file')
+const canSymlinkDir = await symlinksSupported('dir')
 
 function page(overrides: Record<string, unknown> = {}) {
   return {
@@ -132,5 +157,230 @@ describe('strict PPT outline contract', () => {
     } finally {
       await workspace.cleanup()
     }
+  })
+
+  it('rewrites an existing artifact_dir in place so retries do not allocate -2/-3 directories', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const first = await writePptOutline(workspace.root, 'Retry Demo', MINIMAL_OUTLINE, 'ppt-output', undefined, MINIMAL_ART_DIRECTION)
+      const revisedDirection = { ...MINIMAL_ART_DIRECTION, concept: 'Revised editorial clarity' }
+      const second = await writePptOutline(
+        workspace.root, undefined, [page({ title: 'Revised title' })], 'ppt-output', undefined, revisedDirection,
+        undefined, undefined, first.artifact_dir,
+      )
+      expect(second.artifact_dir).toBe(first.artifact_dir)
+      expect(second.outline_path).toBe(first.outline_path)
+      expect(second.design_plan_path).toBe(first.design_plan_path)
+      expect(second.design_status).toBe('directed')
+      expect(JSON.parse(await readFile(join(workspace.root, second.outline_path), 'utf8'))[0].title).toBe('Revised title')
+      expect(JSON.parse(await readFile(join(workspace.root, second.design_plan_path!), 'utf8')).concept).toBe('Revised editorial clarity')
+      await expect(access(join(workspace.root, 'ppt-output', 'retry-demo-2'))).rejects.toBeTruthy()
+      await expect(access(join(workspace.root, 'ppt-output', 'retry-demo-3'))).rejects.toBeTruthy()
+
+      // A legacy rewrite removes the stale sibling plan instead of letting html_create infer it.
+      const legacy = await writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, first.artifact_dir,
+      )
+      expect(legacy.artifact_dir).toBe(first.artifact_dir)
+      expect(legacy.design_status).toBe('legacy')
+      expect(legacy.design_plan_path).toBeUndefined()
+      await expect(access(join(workspace.root, first.artifact_dir, 'design-plan.json'))).rejects.toBeTruthy()
+      expect(JSON.parse(await readFile(join(workspace.root, legacy.outline_path), 'utf8'))[0].title).toBe('PPT Creator')
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('keeps the previous revision when an in-place rewrite is aborted', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const first = await writePptOutline(workspace.root, 'Abort Demo', MINIMAL_OUTLINE, 'ppt-output', undefined, MINIMAL_ART_DIRECTION)
+      const beforeOutline = await readFile(join(workspace.root, first.outline_path), 'utf8')
+      const beforePlan = await readFile(join(workspace.root, first.design_plan_path!), 'utf8')
+      const controller = new AbortController()
+      controller.abort('cancelled')
+      await expect(writePptOutline(
+        workspace.root, undefined, [page()], 'ppt-output', controller.signal, { ...MINIMAL_ART_DIRECTION, concept: 'Aborted rewrite' },
+        undefined, undefined, first.artifact_dir,
+      )).rejects.toMatchObject({ code: 'PPT_ABORTED' })
+      expect(await readFile(join(workspace.root, first.outline_path), 'utf8')).toBe(beforeOutline)
+      expect(await readFile(join(workspace.root, first.design_plan_path!), 'utf8')).toBe(beforePlan)
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('requires a title for a new artifact and rejects a missing artifact_dir without allocating', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      await expect(writePptOutline(workspace.root, undefined, MINIMAL_OUTLINE)).rejects.toMatchObject({ code: 'PPT_OUTLINE_INVALID' })
+      await expect(access(join(workspace.root, 'ppt-output'))).rejects.toBeTruthy()
+      await expect(writePptOutline(
+        workspace.root, 'Missing', MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, 'ppt-output/does-not-exist',
+      )).rejects.toMatchObject({ code: 'PPT_PATH_INVALID' })
+      await expect(access(join(workspace.root, 'ppt-output', 'missing'))).rejects.toBeTruthy()
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('refuses to reuse a directory outside the configured output root', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const other = await writePptOutline(workspace.root, 'Other Root', MINIMAL_OUTLINE, 'other-root')
+      await writePptOutline(workspace.root, 'Configured Root', MINIMAL_OUTLINE, 'ppt-output')
+      await expect(writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, other.artifact_dir,
+      )).rejects.toMatchObject({ code: 'PPT_PATH_INVALID', message: expect.stringContaining('output root') })
+      expect(JSON.parse(await readFile(join(workspace.root, other.outline_path), 'utf8'))[0].title).toBe('PPT Creator')
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('rejects arbitrary directories and leaves their files untouched', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      await writePptOutline(workspace.root, 'Existing', MINIMAL_OUTLINE)
+      const arbitrary = join(workspace.root, 'ppt-output', 'not-an-artifact')
+      await mkdir(arbitrary, { recursive: true })
+      const sentinel = { sentinel: 'keep this plan' }
+      await writeFile(join(arbitrary, 'design-plan.json'), JSON.stringify(sentinel))
+      await writeFile(join(arbitrary, 'notes.txt'), 'keep')
+      await expect(writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, 'ppt-output/not-an-artifact',
+      )).rejects.toMatchObject({ code: 'PPT_PATH_INVALID', message: expect.stringContaining('does not look like') })
+      // A legacy rewrite must not delete the plan of a directory it refused to reuse.
+      expect(JSON.parse(await readFile(join(arbitrary, 'design-plan.json'), 'utf8'))).toEqual(sentinel)
+      expect(await readFile(join(arbitrary, 'notes.txt'), 'utf8')).toBe('keep')
+      await expect(access(join(arbitrary, 'outline.json'))).rejects.toBeTruthy()
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('accepts a directory that carries only assets/source-manifest.json as an artifact', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const root = join(workspace.root, 'ppt-output', 'manual')
+      await mkdir(join(root, 'assets'), { recursive: true })
+      await writeFile(join(root, 'assets', 'source-manifest.json'), JSON.stringify({ version: 1, assets: [] }))
+      const result = await writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, 'ppt-output/manual',
+      )
+      expect(result.artifact_dir).toBe('ppt-output/manual')
+      expect(JSON.parse(await readFile(join(workspace.root, result.outline_path), 'utf8'))[0].title).toBe('PPT Creator')
+      expect(JSON.parse(await readFile(join(root, 'assets', 'source-manifest.json'), 'utf8'))).toEqual({ version: 1, assets: [] })
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it.runIf(canSymlinkDir)('rejects symlinked assets or preview directories that resolve outside the artifact', async () => {
+    const workspace = await createTestWorkspace()
+    const outside = await createTestWorkspace('dsh-ppt-artifact-outside-')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    try {
+      for (const subdir of ['assets', 'preview'] as const) {
+        const first = await writePptOutline(workspace.root, `Linked ${subdir}`, MINIMAL_OUTLINE)
+        const target = join(workspace.root, first.artifact_dir, subdir)
+        await rm(target, { recursive: true, force: true })
+        await symlink(outside.root, target, linkType)
+        await expect(writePptOutline(
+          workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, first.artifact_dir,
+        )).rejects.toMatchObject({ code: 'PPT_PATH_OUTSIDE_WORKSPACE' })
+        await expect(access(join(outside.root, 'images'))).rejects.toBeTruthy()
+        await expect(access(join(outside.root, 'source-manifest.json'))).rejects.toBeTruthy()
+        await rm(target, { force: true })
+      }
+    } finally {
+      await outside.cleanup()
+      await workspace.cleanup()
+    }
+  })
+
+  it.runIf(canSymlinkDir)('rejects a symlink to a sibling directory inside the workspace but outside the artifact', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const first = await writePptOutline(workspace.root, 'Sibling Link', MINIMAL_OUTLINE)
+      const sibling = join(workspace.root, 'sibling')
+      await mkdir(sibling, { recursive: true })
+      const assets = join(workspace.root, first.artifact_dir, 'assets')
+      await rm(assets, { recursive: true, force: true })
+      await symlink(sibling, assets, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, first.artifact_dir,
+      )).rejects.toMatchObject({ code: 'PPT_PATH_OUTSIDE_WORKSPACE' })
+      await expect(access(join(sibling, 'images'))).rejects.toBeTruthy()
+      await rm(assets, { force: true })
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it.runIf(canSymlinkFile)('rejects escaping design-plan and source-manifest file symlinks before reading or deleting them', async () => {
+    const workspace = await createTestWorkspace()
+    const outside = await createTestWorkspace('dsh-ppt-artifact-outside-')
+    try {
+      const outsidePlan = join(outside.root, 'design-plan.json')
+      await writeFile(outsidePlan, JSON.stringify({ sentinel: 'outside plan' }))
+      const first = await writePptOutline(workspace.root, 'Plan Link', MINIMAL_OUTLINE, 'ppt-output', undefined, MINIMAL_ART_DIRECTION)
+      const planPath = join(workspace.root, first.design_plan_path!)
+      await rm(planPath, { force: true })
+      await symlink(outsidePlan, planPath, 'file')
+      await expect(writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, first.artifact_dir,
+      )).rejects.toMatchObject({ code: 'PPT_PATH_OUTSIDE_WORKSPACE' })
+      expect(await readFile(outsidePlan, 'utf8')).toBe(JSON.stringify({ sentinel: 'outside plan' }))
+      await rm(planPath, { force: true })
+
+      const second = await writePptOutline(workspace.root, 'Manifest Link', MINIMAL_OUTLINE)
+      const outsideManifest = join(outside.root, 'source-manifest.json')
+      await writeFile(outsideManifest, JSON.stringify({ version: 1, assets: [] }))
+      const manifestPath = join(workspace.root, second.artifact_dir, 'assets', 'source-manifest.json')
+      await rm(manifestPath, { force: true })
+      await symlink(outsideManifest, manifestPath, 'file')
+      await expect(writePptOutline(
+        workspace.root, undefined, MINIMAL_OUTLINE, 'ppt-output', undefined, undefined, undefined, undefined, second.artifact_dir,
+      )).rejects.toMatchObject({ code: 'PPT_PATH_OUTSIDE_WORKSPACE' })
+      expect(await readFile(outsideManifest, 'utf8')).toBe(JSON.stringify({ version: 1, assets: [] }))
+      await rm(manifestPath, { force: true })
+    } finally {
+      await outside.cleanup()
+      await workspace.cleanup()
+    }
+  })
+})
+
+function capturePptFontsInstallDescription(): string {
+  const definitions = new Map<string, { parameters?: { properties?: Record<string, { description?: string }> } }>()
+  const ctx = {
+    tools: {
+      register(definition: { name: string; parameters?: { properties?: Record<string, { description?: string }> } }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      schemas: () => [],
+      restrict() { throw new Error('the fixture registered no inherited tools, so no restriction is expected') },
+    },
+    on: () => () => undefined,
+    effect(factory: () => Generator<() => void>) {
+      const iterator = factory()
+      const first = iterator.next()
+      return () => (first.done ? undefined : first.value())
+    },
+    logger: { warn() {} },
+    pptRuntime: { options: {}, recordToolSurface() {} },
+  }
+  applyTools(ctx as never)
+  return definitions.get('ppt_fonts')?.parameters?.properties?.install_path?.description ?? ''
+}
+
+describe('ppt_fonts install_path contract', () => {
+  it('documents install_path as a workspace-only path rather than any absolute path', () => {
+    const description = capturePptFontsInstallDescription()
+    expect(description).toContain('workspace')
+    expect(description).toContain('Paths outside the workspace are rejected')
+    expect(description).not.toContain('workspace-relative or absolute')
   })
 })

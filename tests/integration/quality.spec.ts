@@ -1,4 +1,4 @@
-import { access, chmod, readFile, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
@@ -10,6 +10,7 @@ import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
 import { createHtmlDeck } from '../../src/html.ts'
 import { writePptOutline } from '../../src/outline.ts'
 import { createPptx } from '../../src/pptx.ts'
+import { PptImageRuntime } from '../../src/ppt-image.ts'
 import { applyVisualReview, QualityRuntime } from '../../src/quality.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
@@ -118,7 +119,20 @@ describe('final PPTX quality loop', () => {
     const png = await sharp({ create: { width: 1280, height: 720, channels: 4, background: '#4F46E5' } }).png().toBuffer()
     const deck = await makeDeck('Quality raster', 'FULL_IMAGE.full{position:absolute;left:0;top:0;width:1280px;height:720px;object-fit:cover}', png)
     await sharp({ create: { width: 1280, height: 720, channels: 4, background: '#000000' } }).png().toFile(join(workspace.root, deck.htmlResult.preview_paths[0]!))
-    const report = await quality.evaluate(
+    // Supply the rendered page directly so the drift detection does not depend on a
+    // LibreOffice or PowerPoint installation on the host.
+    const previewRelative = `${deck.outline.artifact_dir}/preview/pptx/page-001.png`
+    const previewPath = join(workspace.root, previewRelative)
+    await mkdir(join(workspace.root, deck.outline.artifact_dir, 'preview', 'pptx'), { recursive: true })
+    await sharp({ create: { width: 1280, height: 720, channels: 4, background: '#4F46E5' } }).png().toFile(previewPath)
+    const stubImage = new PptImageRuntime(subprocess, sandbox, resources)
+    stubImage.render = (async () => ({
+      status: 'passed', backend: 'libreoffice', backend_version: 'stub', capture_method: 'pdf-raster',
+      page_count: 1, image_paths: [previewRelative], contact_sheet_paths: [],
+      cached: false, attempts: [], warnings: [],
+    })) as unknown as PptImageRuntime['render']
+    const detection = new QualityRuntime(subprocess, sandbox, resources, {}, [], stubImage)
+    const report = await detection.evaluate(
       owner, workspace.root, deck.conversion.pptx_path, deck.htmlResult.preview_paths,
       `${deck.outline.artifact_dir}/report.json`, `${deck.outline.artifact_dir}/visual-review.json`, 1, false,
     )
@@ -133,7 +147,12 @@ describe('final PPTX quality loop', () => {
     const fake = join(workspace.root, 'fake-soffice')
     await writeFile(fake, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Fake LibreOffice"; exit 0; fi\necho "conversion failed" >&2\nexit 9\n')
     await chmod(fake, 0o755)
-    const failing = new QualityRuntime(subprocess, sandbox, resources, { soffice: [fake] })
+    // Pin the image backend to a Linux-like chain with both executables present so a
+    // Windows host cannot silently fall through to a working PowerPoint renderer.
+    const failingImage = new PptImageRuntime(subprocess, sandbox, resources, {
+      soffice: [fake], pdftoppm: [fake],
+    }, [], 'linux')
+    const failing = new QualityRuntime(subprocess, sandbox, resources, {}, [], failingImage)
     const report = await failing.evaluate(
       owner, workspace.root, deck.conversion.pptx_path, deck.htmlResult.preview_paths,
       `${deck.outline.artifact_dir}/report.json`, `${deck.outline.artifact_dir}/visual-review.json`, 1, true,

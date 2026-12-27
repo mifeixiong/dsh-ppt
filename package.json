@@ -19,7 +19,7 @@
     "win32"
   ],
   "engines": {
-    "node": ">=20.19.0",
+    "node": "^24.22.3 || >=26.13.1",
     "dsh": "^0.4.0-alpha.1"
   },
   "publishConfig": {
@@ -63,10 +63,11 @@
   "scripts": {
     "build": "tsdown && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run tests/unit tests/contract",
     "test:unit": "vitest run tests/unit tests/contract",
     "test:integration": "vitest run tests/integration",
     "test:e2e": "vitest run tests/e2e",
+    "test:all": "vitest run",
     "pack:check": "npm pack --dry-run"
   },
   "files": [
@@ -74,7 +75,9 @@
     "cordis.patch.yml",
     "dsh-plugin.json",
     "README.md",
-    "README.en.md"
+    "README.en.md",
+    "docs/**",
+    "assets/**"
   ],
   "license": "MIT",
   "dependencies": {
@@ -108,11 +111,6 @@
     "@deepseek-ai/dsh-tool-web": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-tools": "^0.4.0-alpha.1",
     "sharp": "^0.35.3"
-  },
-  "peerDependenciesMeta": {
-    "sharp": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.2-alpha.3",

@@ -2,16 +2,34 @@ import { access, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
 import sharp from 'sharp'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
 import { discoverBrowserExecutable } from '../../src/browser-discovery.ts'
 import { createHtmlDeck } from '../../src/html.ts'
 import { writePptOutline } from '../../src/outline.ts'
 import { createPptx, inspectPptxPackage } from '../../src/pptx.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
+import { QualityRuntime } from '../../src/quality.ts'
+import { PPT_NATIVE_TOOL_NAMES } from '../../src/schemas.ts'
+import { createPptxFromSvg } from '../../src/svg-lane.ts'
+import { apply as applyTools, requestedNativeBackends } from '../../src/tools.ts'
 import { createTestWorkspace, type TestWorkspace } from '../helpers/workspace.ts'
 
 const owner = { agentId: 'pptx-agent', sessionId: 'pptx-session' }
+
+// The workflow tests need to simulate a splice that produces an unreadable
+// package; every other caller keeps the real patch implementation.
+const patchMock = vi.hoisted(() => ({ corruptSplice: false }))
+vi.mock('../../src/patch.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/patch.ts')>()
+  return {
+    ...actual,
+    splicePptxPages: (...args: Parameters<typeof actual.splicePptxPages>) => {
+      const result = actual.splicePptxPages(...args)
+      return patchMock.corruptSplice ? { bytes: new Uint8Array([0, 1, 2, 3]), report: result.report } : result
+    },
+  }
+})
 
 describe('editable PPTX generation', () => {
   let workspace: TestWorkspace
@@ -182,5 +200,217 @@ describe('editable PPTX generation', () => {
     await expect(createPptx(browser, owner, workspace.root, `${outline.artifact_dir}/deck.html`, outline.outline_path, output, 'reject', controller.signal))
       .rejects.toMatchObject({ code: 'PPT_CREATE_ABORTED' })
     await expect(access(join(workspace.root, output))).rejects.toBeTruthy()
+  })
+})
+
+function captureWorkflowTools(resources = new SessionResourceRegistry()) {
+  const definitions = new Map<string, {
+    name: string
+    parameters?: { properties?: Record<string, Record<string, unknown>> }
+    execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown>
+  }>()
+  const listeners = new Map<string, (...args: never[]) => unknown>()
+  const context = {
+    tools: {
+      register(definition: {
+        name: string
+        parameters?: { properties?: Record<string, Record<string, unknown>> }
+        execute: (args: Record<string, unknown>, exec: unknown) => Promise<unknown>
+      }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      schemas: () => [],
+      restrict() { throw new Error('the fixture registered no inherited tools, so no restriction is expected') },
+    },
+    on(event: string, listener: (...args: never[]) => unknown) {
+      listeners.set(event, listener)
+      return () => listeners.delete(event)
+    },
+    effect(factory: () => Generator<() => void>) {
+      const iterator = factory()
+      const first = iterator.next()
+      return () => (first.done ? undefined : first.value())
+    },
+    logger: { warn() {} },
+    pptRuntime: {
+      options: {},
+      recordToolSurface() {},
+      canReviewImages: async () => false,
+      quality: new QualityRuntime(undefined, undefined, resources),
+    },
+  }
+  applyTools(context as never)
+  return { definitions, listeners, context }
+}
+
+function captureSurfaceFixture() {
+  const definitions = new Map<string, { name: string }>()
+  for (const name of PPT_NATIVE_TOOL_NAMES) definitions.set(name, { name })
+  const denied = new Set<string>()
+  const warnings: string[] = []
+  let recorded: { visible: string[]; unexpected: string[] } | undefined
+  let toolChange: (() => void) | undefined
+  let preExecute: unknown
+  const scopeSymbol = Symbol('dsh.scope')
+  const context = {
+    [scopeSymbol]: { id: 'workflow-surface-scope' },
+    logger: { warn: (text: string) => { warnings.push(text) } },
+    effect(factory: () => Generator<() => void>) {
+      const effect = factory()
+      const yielded = effect.next()
+      return () => (yielded.done ? undefined : yielded.value())
+    },
+    on(event: string, listener: unknown) {
+      if (event === 'tools/change') toolChange = listener as () => void
+      if (event === 'tools/pre-execute') preExecute = listener
+      return () => { if (event === 'tools/change') toolChange = undefined }
+    },
+    tools: {
+      register(definition: { name: string }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      restrict(filter: { deny?: string[] }) {
+        const deny = filter.deny ?? []
+        if (deny.includes('run_code')) throw new Error('tools.restrict() cannot name reserved run_code')
+        for (const name of deny) denied.add(name)
+        return () => { for (const name of deny) denied.delete(name) }
+      },
+      getAll() {
+        return [...definitions.values()].filter(definition => !denied.has(definition.name))
+      },
+    },
+    pptRuntime: {
+      options: {},
+      recordToolSurface(value: { visible: string[]; unexpected: string[] }) { recorded = value },
+    },
+  }
+  applyTools(context as never)
+  return {
+    context, definitions, denied, warnings,
+    getRecorded: () => recorded, getToolChange: () => toolChange, getPreExecute: () => preExecute,
+  }
+}
+
+describe('PPT tool workflow fixes', () => {
+  let workspace: TestWorkspace
+  const exec = { agent: { id: 'workflow-agent', session: { header: { cwd: '' } } } }
+
+  beforeEach(async () => {
+    workspace = await createTestWorkspace('dsh-ppt-workflow-')
+    exec.agent.session.header.cwd = workspace.root
+  })
+
+  afterEach(async () => {
+    patchMock.corruptSplice = false
+    await workspace.cleanup()
+  })
+
+  async function makeSvgDeck(title = 'Workflow deck') {
+    const outline = await writePptOutline(workspace.root, title, [1, 2].map(page => ({
+      page, type: 'content', title: `Page ${page}`,
+      content: [{ kind: 'point', text: `Point ${page}` }],
+      style: { layout: 'title-content', background: 'light', accent: '#2563EB', title_font: 'Liter', body_font: 'Liter', visual_direction: 'Clear' },
+    })))
+    const svgPath = `${outline.artifact_dir}/deck.svg`
+    const groups = ['One', 'Two'].map((text, index) =>
+      `<g data-page="${index + 1}" data-background="#FFFFFF"><text x="72" y="140" font-family="Liter" font-size="44" fill="#101010">${text}</text></g>`).join('')
+    await writeFile(join(workspace.root, svgPath), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">${groups}</svg>`)
+    const pptxPath = `${outline.artifact_dir}/deck.pptx`
+    await createPptxFromSvg({ workspace: workspace.root, svg_path: svgPath, outline_path: outline.outline_path, output_path: pptxPath })
+    return { outline, svgPath, pptxPath }
+  }
+
+  it('rejects effects when finalize_visual_review is set because the deck is not rebuilt', async () => {
+    const { outline, pptxPath } = await makeSvgDeck()
+    const create = captureWorkflowTools().definitions.get('ppt_create')!
+    await expect(create.execute({
+      outline_path: outline.outline_path, output_path: pptxPath, finalize_visual_review: true,
+      effects: [{ page: 1, transition: { type: 'fade' } }],
+    }, exec)).rejects.toMatchObject({ code: 'PPT_CREATE_INPUT_INVALID', message: expect.stringContaining('effects cannot be applied') })
+  })
+
+  it('falls back to a full rebuild when the spliced package fails structural validation', async () => {
+    const { outline, svgPath, pptxPath } = await makeSvgDeck()
+    const update = captureWorkflowTools().definitions.get('ppt_update')!
+    patchMock.corruptSplice = true
+    const result = await update.execute({
+      pptx_path: pptxPath, outline_path: outline.outline_path, svg_path: svgPath, pages: [2],
+    }, exec) as {
+      mode: string; warnings: string[]; updated_pages: number[]; unchanged_pages: number[]; pptx_path: string
+    }
+    expect(result.mode).toBe('full')
+    expect(result.updated_pages).toEqual([1, 2])
+    expect(result.unchanged_pages).toEqual([])
+    expect(result.warnings.join(' | ')).toContain('structural validation')
+    expect(result.warnings.join(' | ')).toContain('whole deck was rebuilt')
+    expect(inspectPptxPackage(new Uint8Array(await readFile(join(workspace.root, result.pptx_path))), 2).pageCount).toBe(2)
+    const record = JSON.parse(await readFile(join(workspace.root, outline.artifact_dir, 'deck-patch.json'), 'utf8')) as {
+      mode: string; warnings: string[]
+    }
+    expect(record.mode).toBe('full')
+    expect(record.warnings.join(' | ')).toContain('structural validation')
+  })
+
+  it('trims ppt_image backends to the platform and only asks for approval when a native app is launched', async () => {
+    const { definitions, listeners } = captureWorkflowTools()
+    const expected = process.platform === 'darwin'
+      ? ['auto', 'keynote', 'powerpoint', 'libreoffice']
+      : process.platform === 'win32' ? ['auto', 'powerpoint', 'libreoffice'] : ['auto', 'libreoffice']
+    expect(definitions.get('ppt_image')?.parameters?.properties?.backend?.enum).toEqual(expected)
+
+    const policy = listeners.get('tools/pre-execute') as unknown as (
+      exec: { name: string; arguments: unknown },
+      next: () => Promise<{ kind: 'allow' }>,
+    ) => Promise<{ kind: string; reason?: string }>
+    expect(policy).toBeTypeOf('function')
+    const allow = async () => ({ kind: 'allow' as const })
+    expect(await policy({ name: 'ppt_image', arguments: { backend: 'libreoffice' } }, allow)).toEqual({ kind: 'allow' })
+    const nativeAuto = await requestedNativeBackends(process.platform, 'auto')
+    const decision = await policy({ name: 'ppt_image', arguments: { backend: 'auto' } }, allow)
+    if (nativeAuto.length === 0) {
+      expect(decision).toEqual({ kind: 'allow' })
+    } else {
+      expect(decision).toMatchObject({ kind: 'ask', reason: expect.stringMatching(/Keynote|PowerPoint/u) })
+    }
+
+    const present = async () => true
+    const absent = async () => false
+    expect(await requestedNativeBackends('darwin', 'auto', absent)).toEqual([])
+    expect(await requestedNativeBackends('darwin', 'auto', present)).toEqual(['keynote', 'powerpoint'])
+    expect(await requestedNativeBackends('darwin', 'libreoffice', present)).toEqual([])
+    expect(await requestedNativeBackends('win32', 'auto', present)).toEqual(['powerpoint'])
+    expect(await requestedNativeBackends('win32', 'keynote', present)).toEqual([])
+    expect(await requestedNativeBackends('win32', 'powerpoint', absent)).toEqual([])
+    expect(await requestedNativeBackends('linux', 'auto', present)).toEqual([])
+    expect(await requestedNativeBackends('linux', 'keynote', present)).toEqual([])
+  })
+
+  it('denies a foreign tool that mounts after the preset instead of only reporting it', async () => {
+    const fixture = captureSurfaceFixture()
+    expect(fixture.getRecorded()?.unexpected).toEqual([])
+    fixture.definitions.set('load_workspace_dependencies', { name: 'load_workspace_dependencies' })
+    fixture.getToolChange()?.()
+    for (let round = 0; round < 4; round += 1) await Promise.resolve()
+    expect([...fixture.denied]).toEqual(['load_workspace_dependencies'])
+    const visible = fixture.context.tools.getAll().map(tool => tool.name)
+    expect(visible).not.toContain('load_workspace_dependencies')
+    expect(fixture.getRecorded()?.visible ?? []).not.toContain('load_workspace_dependencies')
+    expect(fixture.getRecorded()?.unexpected).toEqual([])
+    expect(fixture.warnings.join(' | ')).toContain('denied 1 tool(s)')
+    expect(fixture.warnings.join(' | ')).toContain('load_workspace_dependencies')
+  })
+
+  it('exposes artifact_dir on ppt_outline and requires a title only when allocating a new directory', async () => {
+    const { definitions } = captureWorkflowTools()
+    const outline = definitions.get('ppt_outline')!
+    expect(outline.parameters?.properties?.artifact_dir).toBeDefined()
+    expect(outline.parameters?.properties?.artifact_title?.required).not.toBe(true)
+    const artDirection = outline.parameters?.properties?.art_direction as { description?: string } | undefined
+    expect(artDirection?.description).toContain('palette')
+    expect(artDirection?.description).toContain('visual_anchor')
+    await expect(outline.execute({ slides: [] }, exec))
+      .rejects.toMatchObject({ code: 'PPT_OUTLINE_INVALID', message: expect.stringContaining('artifact_title') })
   })
 })

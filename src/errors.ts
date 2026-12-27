@@ -86,7 +86,7 @@ export type DescribableIssue = string | { path: readonly PropertyKey[]; message:
  * paths must reach the message itself — a constant message such as
  * `PPT art direction validation failed` forces the caller to guess the schema.
  */
-export function describeIssues(issues: readonly DescribableIssue[], limit = 8): string {
+export function describeIssues(issues: readonly DescribableIssue[], limit = 20): string {
   const rendered = issues.map(issue => {
     const line = typeof issue === 'string'
       ? issue

@@ -33,12 +33,16 @@ export interface GradientStop {
   offset: number
   /** `RRGGBB` */
   color: string
+  /** 0..1 paint alpha; omitted or 1 means opaque. Multiplied with the shape opacity. */
+  alpha?: number
 }
 
 export interface SolidPaint {
   type: 'solid'
   /** `RRGGBB` */
   color: string
+  /** 0..1 paint alpha; omitted or 1 means opaque. Multiplied with the shape opacity. */
+  alpha?: number
 }
 
 export interface LinearGradientPaint {
@@ -92,8 +96,6 @@ export interface ShapeSpec {
 const ANGLE_UNITS_PER_DEGREE = 60_000
 /** DrawingML percentages (alpha, gradient stop offsets, adjustments) are 100,000ths. */
 const PERCENT_UNITS = 100_000
-/** `<a:ds>` holds a percentage of the line width as 1,000ths of a percent. */
-const DASH_UNITS_PER_PERCENT = 1_000
 const MIN_GRADIENT_STOPS = 2
 /** PowerPoint's gradient UI, and its renderer, stop being reliable past 8 stops. */
 const MAX_GRADIENT_STOPS = 8
@@ -130,6 +132,12 @@ function alphaXml(opacity: number | undefined): string {
   if (opacity === undefined || !(opacity < 1)) return ''
   const value = Math.min(Math.max(percentUnits(opacity), 0), PERCENT_UNITS)
   return `<a:alpha val="${value}"/>`
+}
+
+/** Combines a paint's own alpha with the element opacity that multiplies it. */
+function combinedOpacity(elementOpacity: number | undefined, paintAlpha: number | undefined): number | undefined {
+  if (elementOpacity === undefined && paintAlpha === undefined) return undefined
+  return (elementOpacity ?? 1) * (paintAlpha ?? 1)
 }
 
 function normalizeColor(color: string): string {
@@ -170,7 +178,7 @@ function gradientStopsXml(stops: readonly GradientStop[], opacity: number | unde
   }
   return [...stops]
     .sort((left, right) => stopOffset(left) - stopOffset(right))
-    .map(stop => `<a:gs pos="${percentUnits(stopOffset(stop))}">${colorXml(stop.color, opacity)}</a:gs>`)
+    .map(stop => `<a:gs pos="${percentUnits(stopOffset(stop))}">${colorXml(stop.color, combinedOpacity(opacity, stop.alpha))}</a:gs>`)
     .join('')
 }
 
@@ -185,7 +193,7 @@ export function paintXml(paint: Paint, opacity?: number): string {
     case 'none':
       return '<a:noFill/>'
     case 'solid':
-      return `<a:solidFill>${colorXml(paint.color, opacity)}</a:solidFill>`
+      return `<a:solidFill>${colorXml(paint.color, combinedOpacity(opacity, paint.alpha))}</a:solidFill>`
     case 'linear':
       // `scaled="1"` keeps the angle relative to the shape box; `ang` is a
       // clockwise screen-space angle, the same orientation SVG uses.
@@ -211,14 +219,18 @@ export function paintXml(paint: Paint, opacity?: number): string {
   }
 }
 
-/** Dash patterns: a custom pair wins over a preset, both are optional. */
+/** Dash patterns: a custom pair list wins over a preset, both are optional. */
 function dashXml(dash: DashSpec | undefined): string {
   if (dash === undefined) return ''
-  if (dash.custom !== undefined) {
-    // DrawingML has no multi-length dash pattern, so a pair is all that survives.
-    const d = Math.max(1, Math.round(dash.custom.d * DASH_UNITS_PER_PERCENT))
-    const sp = Math.max(1, Math.round(dash.custom.sp * DASH_UNITS_PER_PERCENT))
-    return `<a:custDash><a:ds d="${d}" sp="${sp}"/></a:custDash>`
+  if (dash.custom !== undefined && dash.custom.length > 0) {
+    // `a:ds` takes the length in 1/1000 of a percent of the line width, which
+    // is already the unit `DashSpec.custom` carries; several pairs give the
+    // multi-segment rhythm DrawingML's `a:custDash` supports.
+    const units = (value: number): number => (Number.isFinite(value) ? Math.max(1, Math.round(value)) : 1)
+    const segments = dash.custom
+      .map(segment => `<a:ds d="${units(segment.d)}" sp="${units(segment.sp)}"/>`)
+      .join('')
+    return `<a:custDash>${segments}</a:custDash>`
   }
   return dash.preset === undefined ? '' : `<a:prstDash val="${dash.preset}"/>`
 }

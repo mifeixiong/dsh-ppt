@@ -26,11 +26,15 @@ export interface GradientStop {
     offset: number;
     /** `RRGGBB` */
     color: string;
+    /** 0..1 paint alpha; omitted or 1 means opaque. Multiplied with the shape opacity. */
+    alpha?: number;
 }
 export interface SolidPaint {
     type: 'solid';
     /** `RRGGBB` */
     color: string;
+    /** 0..1 paint alpha; omitted or 1 means opaque. Multiplied with the shape opacity. */
+    alpha?: number;
 }
 export interface LinearGradientPaint {
     type: 'linear';

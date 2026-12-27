@@ -7,6 +7,9 @@ export const PPT_SHELL_TOOL_NAME = process.platform === 'win32' ? 'pwsh' : 'bash
 
 export const PPT_NATIVE_TOOL_NAMES = [
   PPT_SHELL_TOOL_NAME,
+  // `dsh-tool-fs` registers apply_patch beside read/write/edit on DSH 0.4, so
+  // the preset allow-list has to name it or the surface audit denies it.
+  'apply_patch',
   'ask_user_question',
   'edit',
   'read',
