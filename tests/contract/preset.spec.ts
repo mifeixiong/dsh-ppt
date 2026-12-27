@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { apply as applyTools, requestedNativeBackends } from '../../src/tools.ts'
 import { assertSupportedPlatform } from '../../src/index.ts'
 import { PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_NATIVE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES } from '../../src/schemas.ts'
+import { PPT_THEMES } from '../../src/themes.ts'
 
 interface ToolSurfaceRecord {
   visible: string[]
@@ -234,7 +235,8 @@ describe('PPT preset contract', () => {
     }
 
     const catalog = await themes.execute({}, {})
-    expect(catalog.themes).toHaveLength(12)
+    expect(catalog.themes).toHaveLength(PPT_THEMES.length)
+    expect(catalog.themes.map(theme => theme.id)).toContain('techwear-signal')
     expect(catalog.theme).toBeUndefined()
     expect(catalog.themes.every(theme => theme.palette_source.length > 0)).toBe(true)
     expect(catalog.themes.every(theme => theme.signature.length > 0)).toBe(true)
