@@ -403,17 +403,33 @@ describe('pathListXml', () => {
 })
 
 describe('dashFromArray', () => {
-  it('maps named families to presets', () => {
+  it('maps a rhythm to a preset only when it equals the DrawingML multiples of the stroke width', () => {
+    // ECMA-376 ST_PresetLineDashVal rhythms, in line-width multiples.
     expect(dashFromArray('1 1', 1)).toEqual({ preset: 'sysDot' })
-    expect(dashFromArray('2,2', 1)).toEqual({ preset: 'sysDot' })
-    expect(dashFromArray('2', 1)).toEqual({ preset: 'sysDot' })
-    expect(dashFromArray('4 4', 1)).toEqual({ preset: 'dash' })
-    expect(dashFromArray('6,6', 1)).toEqual({ preset: 'dash' })
-    expect(dashFromArray('8 8', 1)).toEqual({ preset: 'dash' })
-    expect(dashFromArray('12 4', 1)).toEqual({ preset: 'lgDash' })
-    expect(dashFromArray('16 8', 1)).toEqual({ preset: 'lgDash' })
-    expect(dashFromArray('4 2 1 2', 1)).toEqual({ preset: 'dashDot' })
-    expect(dashFromArray('8 2 1 2', 1)).toEqual({ preset: 'lgDashDot' })
+    expect(dashFromArray('2 2', 2)).toEqual({ preset: 'sysDot' })
+    expect(dashFromArray('1', 1)).toEqual({ preset: 'sysDot' })
+    expect(dashFromArray('1 3', 1)).toEqual({ preset: 'dot' })
+    expect(dashFromArray('3 1', 1)).toEqual({ preset: 'sysDash' })
+    expect(dashFromArray('4 3', 1)).toEqual({ preset: 'dash' })
+    expect(dashFromArray('8 6', 2)).toEqual({ preset: 'dash' })
+    expect(dashFromArray('8 3', 1)).toEqual({ preset: 'lgDash' })
+    expect(dashFromArray('3 1 1 1', 1)).toEqual({ preset: 'sysDashDot' })
+    expect(dashFromArray('4 3 1 3', 1)).toEqual({ preset: 'dashDot' })
+    expect(dashFromArray('8 3 1 3', 1)).toEqual({ preset: 'lgDashDot' })
+    expect(dashFromArray('3 1 1 1 1 1', 1)).toEqual({ preset: 'sysDashDotDot' })
+    expect(dashFromArray('8 3 1 3 1 3', 1)).toEqual({ preset: 'lgDashDotDot' })
+  })
+
+  it('keeps exact lengths as a custom dash when the rhythm does not match the stroke width', () => {
+    // 4 3 at width 1 is the `dash` preset, but at width 2 the preset would be
+    // 8 6; emitting the preset would double the authored lengths.
+    expect(dashFromArray('4 3', 2)).toEqual({ custom: [{ d: 200000, sp: 150000 }] })
+    expect(dashFromArray('4 4', 1)).toEqual({ custom: [{ d: 400000, sp: 400000 }] })
+    expect(dashFromArray('6,6', 1)).toEqual({ custom: [{ d: 600000, sp: 600000 }] })
+    expect(dashFromArray('12 4', 1)).toEqual({ custom: [{ d: 1200000, sp: 400000 }] })
+    expect(dashFromArray('4 2 1 2', 1)).toEqual({
+      custom: [{ d: 400000, sp: 200000 }, { d: 100000, sp: 200000 }],
+    })
   })
 
   it('treats none and all-zero patterns as a solid line', () => {
@@ -422,18 +438,27 @@ describe('dashFromArray', () => {
     expect(dashFromArray('0', 1)).toEqual({ preset: 'solid' })
   })
 
-  it('falls back to a custom pair expressed in 1/1000 of a percent of the stroke width', () => {
-    expect(dashFromArray('5 3', 1)).toEqual({ custom: { d: 500000, sp: 300000 } })
-    expect(dashFromArray('10 5', 2)).toEqual({ custom: { d: 500000, sp: 250000 } })
-    expect(dashFromArray('3,1', 3)).toEqual({ custom: { d: 100000, sp: 33333 } })
-    expect(dashFromArray('0.5 0.25', 10)).toEqual({ custom: { d: 5000, sp: 2500 } })
+  it('expresses custom dash pairs in 1/1000 of a percent of the stroke width', () => {
+    expect(dashFromArray('5 3', 1)).toEqual({ custom: [{ d: 500000, sp: 300000 }] })
+    expect(dashFromArray('10 5', 2)).toEqual({ custom: [{ d: 500000, sp: 250000 }] })
+    expect(dashFromArray('3,1', 3)).toEqual({ custom: [{ d: 100000, sp: 33333 }] })
+    expect(dashFromArray('0.5 0.25', 10)).toEqual({ custom: [{ d: 5000, sp: 2500 }] })
   })
 
-  it('returns undefined for absent or unparsable values', () => {
-    expect(dashFromArray('', 1)).toBeUndefined()
-    expect(dashFromArray('   ', 1)).toBeUndefined()
-    expect(dashFromArray('junk', 1)).toBeUndefined()
-    expect(dashFromArray('4px 2px', 1)).toBeUndefined()
-    expect(dashFromArray('4 1e999', 1)).toBeUndefined()
+  it('emits one custom pair per dash/gap pair, repeating an odd list first', () => {
+    expect(dashFromArray('5 3 2 1', 1)).toEqual({
+      custom: [{ d: 500000, sp: 300000 }, { d: 200000, sp: 100000 }],
+    })
+    expect(dashFromArray('4 2 1', 1)).toEqual({
+      custom: [{ d: 400000, sp: 200000 }, { d: 100000, sp: 400000 }, { d: 200000, sp: 100000 }],
+    })
+  })
+
+  it('throws a PptError for malformed values instead of silently drawing a solid line', () => {
+    for (const value of ['', '   ', 'junk', '4px 2px', '4 1e999', '-1 2', '4 -2']) {
+      const error = geometryError(() => dashFromArray(value, 1))
+      expect(error.code).toBe('SVG_GEOMETRY_INVALID')
+      expect(error.message).toContain('stroke-dasharray')
+    }
   })
 })

@@ -233,6 +233,50 @@ describe('svg deck shape geometry', () => {
     expect(stroke?.join).toBe('bevel')
     expect(stroke?.dash).toBeDefined()
   })
+
+  it('maps dash presets against the stroke width and rejects malformed dash arrays', async () => {
+    const line = (dash: string, width = 2): string =>
+      `<line x1="0" y1="0" x2="100" y2="0" fill="none" stroke="#FFFFFF" stroke-width="${width}" stroke-dasharray="${dash}"/>`
+    const preset = await parseSvgDeck(document(page(line('8 6', 2))), options)
+    expect(shapeAt(preset, 0).spec.stroke?.dash).toEqual({ preset: 'dash' })
+    const custom = await parseSvgDeck(document(page(line('4 2 1 2', 2))), options)
+    expect(shapeAt(custom, 0).spec.stroke?.dash).toEqual({
+      custom: [{ d: 200000, sp: 100000 }, { d: 50000, sp: 100000 }],
+    })
+    const error = await rejection(document(page(line('4px 2px'))))
+    expect(error.code).toBe('SVG_DECK_INVALID')
+    expect(error.message).toContain('stroke-dasharray')
+  })
+
+  it('keeps rgba, fill-opacity and stroke-opacity as paint alpha instead of flattening', async () => {
+    const result = await parseSvgDeck(
+      document(page([
+        '<rect x="0" y="0" width="100" height="50" fill="rgba(255, 0, 0, 0.5)" stroke="#0000FF" stroke-opacity="0.25" stroke-width="2"/>',
+        '<rect x="0" y="0" width="10" height="10" fill="#00FF00" fill-opacity="0.4"/>',
+        '<rect x="0" y="0" width="10" height="10" fill="#00FF00" opacity="0.5"/>',
+      ].join(''))),
+      options,
+    )
+    expect(shapeAt(result, 0).spec.fill).toEqual({ type: 'solid', color: 'FF0000', alpha: 0.5 })
+    expect(shapeAt(result, 0).spec.stroke?.paint).toEqual({ type: 'solid', color: '0000FF', alpha: 0.25 })
+    expect(shapeAt(result, 1).spec.fill).toEqual({ type: 'solid', color: '00FF00', alpha: 0.4 })
+    // Element opacity stays a shape-level multiplier; the fill itself stays opaque.
+    expect(shapeAt(result, 2).spec.opacity).toBe(0.5)
+    expect(shapeAt(result, 2).spec.fill).toEqual({ type: 'solid', color: '00FF00' })
+  })
+
+  it('keeps stop-opacity as a per-stop alpha instead of flattening the stop colour', async () => {
+    const source = document(
+      '<defs><linearGradient id="fade"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.5"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>'
+      + page('<rect x="0" y="0" width="100" height="100" fill="url(#fade)"/>'),
+    )
+    const fill = shapeAt(await parseSvgDeck(source, options), 0).spec.fill
+    expect(fill).toEqual({
+      type: 'linear',
+      angleDeg: 0,
+      stops: [{ offset: 0, color: 'FFFFFF', alpha: 0.5 }, { offset: 1, color: 'FFFFFF' }],
+    })
+  })
 })
 
 describe('svg deck gradients', () => {
@@ -385,15 +429,18 @@ describe('svg deck text', () => {
     expect(contrastWarnings(highContrast)).toBe(0)
   })
 
-  it('composites text opacity into the run colour', async () => {
-    const text = textAt(
-      await parseSvgDeck(
-        document(page('<text x="0" y="100" font-family="MiSans" font-size="20" fill="#000000" opacity="0.5">AB</text>')),
-        options,
-      ),
-      0,
+  it('keeps text opacity as run alpha and checks contrast against the composited colour', async () => {
+    const result = await parseSvgDeck(
+      document(page('<text x="0" y="100" font-family="MiSans" font-size="20" fill="#000000" opacity="0.5">AB</text>')),
+      options,
     )
-    expect(text.lines[0]?.runs[0]?.color).toBe('808080')
+    const text = textAt(result, 0)
+    expect(text.lines[0]?.runs[0]?.color).toBe('000000')
+    expect(text.lines[0]?.runs[0]?.alpha).toBe(0.5)
+    expect(text.style.color).toBe('000000')
+    expect(text.style.alpha).toBe(0.5)
+    // 50% black over the default white page composites to #808080: 3.95:1, below 4.5:1.
+    expect(contrastWarnings(result)).toBe(1)
   })
 
   it('rejects a tspan x that disagrees with the text anchor', async () => {

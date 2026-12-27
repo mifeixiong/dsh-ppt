@@ -42,7 +42,7 @@
 - ✏️ **改稿只改当页**：`ppt_update(pages=[...])` 只重排你改过的那几页，把它们的 OOXML 拼回原文件——其余页字节不动，包括你在 PowerPoint 里手改过的页。证据落在 `deck-patch.json`（逐页改前/改后哈希、媒体增删）。页数增减才退回整份重建，并在结果里标 `mode=full`。
 - 📄 **与 `dsh-office-tools` 合成的文档车道**：PPT 模式不只出稿——宿主挂了 office bundle 时，同一会话里还多出 7 项文档工具：`word_*` 写讲稿与评审意见，`excel_*` 写数据表与口径对照，`ppt_read` 读既有 PPTX 的段落/表格/备注/元素几何。出稿仍只有一条路径（`ppt_create` 在预设作用域里遮蔽 office 的同名写入器）。见 [Office 文档车道](#office-文档车道和-ppt-一起交付附件)。
 - 🎨 **专业级版式与审美**：告别套路化模板，AI 根据主题内容智能定制色彩搭配、字体层级与页面构图，呈现高级商务质感。
-- 🎭 **12 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体只使用本机真能渲染的家族，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 15 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线等）可按主题配色现取现用。调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
+- 🎭 **12 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体角色取自插件批准注册表，最终字体由 `ppt_outline` 按本机已安装字体确定性解析或替换，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 15 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线等）可按主题配色现取现用。调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
 - 📈 **智能图表与精选配图**：自动搜索合规免版权商业配图，并根据数据自动绘制高品质图表，告别枯燥的大段纯文本。
 - 👁️ **AI 视觉闭环审稿**：AI 会把做好的 PPT 真正“渲染并审阅一遍”，自动发现并纠正文字溢出、重叠与排版瑕疵，确保出片品质。
 - ⚖️ **Refactoring UI 设计法则引擎**：以《Refactoring UI》的层级、色彩与排印法则为底、按幻灯片场景校准出的 9 条可机器判定规则（7 条直接对应书中条款，字号上限与字族上限 2 条是插件约定）——三级文字色、彩色底上不用灰字、4.5:1 / 3:1 对比度、每行字数、行高、字重下限、字号与字族上限、全大写标签字距，全部对逐页回渲结果实算。`html_create` 返回 `RUI_*` 诊断并写入 `design-validation.json`，另有 3 条判断项交给 AI 审稿；完整规则、阈值与审稿项见 [设计法则层](docs/design-rules.md)。
@@ -54,7 +54,7 @@
 
 ### 1. 运行环境准备
 
-- **DeepSeek Harness 0.4.0-alpha.1 或更高的 0.4.x 版本**（本插件的 `engines.dsh` 声明为 `^0.4.0-alpha.1`，运行时版本不满足时插件会被拒绝加载；0.2/0.3 不再支持）
+- **DeepSeek Harness 0.4.0-alpha.1 或更高的 0.4.x 版本**（本插件的 `engines.dsh` 声明为 `^0.4.0-alpha.1`。DSH 用 `semver.satisfies(运行时版本, 范围, { includePrerelease: true })` 判定：从 `0.4.0-alpha.1` 起、到 `0.5.0-0` 之前的所有 0.4.x 版本都满足，包括 0.4.x 的 alpha/beta/rc 预发布与正式版；`0.5.0` 及以上的预发布（如 `0.5.0-alpha.1`）、低于 `0.4.0-alpha.1` 的版本以及 0.2/0.3 不满足。不满足时插件会被拒绝加载，除非在 profile 里用 `dsh plugin allow-version` 授予精确版本豁免——豁免意味着自担崩溃或数据损坏风险）
 - 电脑已安装以下任意办公软件（用于高保真渲染与视觉质检）：
   - **macOS**：Keynote 或 Microsoft PowerPoint
   - **Windows**：Microsoft PowerPoint
@@ -87,6 +87,10 @@ dsh --profile web
 dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与规划汇报"
 ```
 
+#### Headless 行为
+
+`dsh --profile headless "..."` 保留 DSH 自带的 stock headless runner：stdin 任务、`--json`、`--session-id`、`--permission-mode` / `--approval-policy`、`--add-dir`、输出与退出码都由它负责，本插件不再替换或接管这些行为。headless 的会话不通过 preset registry 组合（DSH 0.4 的 stock runner 创建的 Agent 不挂 agent preset，也不会接管记录了 preset 的会话）；`cordis.patch.yml` 里仅在 headless 生效的 host-plane 行补齐同一套工具面——persona、`ask_user_question`、`ppt-tools` 行，以及 `tool-todo` / `tool-web` 的配置。`@mifeixiong/dsh-ppt/headless` 桥接行监听 `agent/created`（跳过 subagent）：在顶层 Agent 的作用域里挂载 `ppt-tools`，再校验可见工具面（`PPT_MODE_TOOL_NAMES` 加宿主 PTC 传输 `run_code`；`web_search` 视为路由门控可缺省），不匹配时以 `PPT_CAPABILITY_UNAVAILABLE` 交给 stock runner 的失败路径输出并以退出码 1 结束。会话不写入 `agent-preset/selected`，因此 `--session-id` 可以续跑 headless 创建的会话。Web 仍走自己的 preset registry 与 `standard` 默认预设，PPT 预设照常可选。headless 的工具面为 23 项核心工具（无 Office 文档车道）。
+
 #### 生成路径：先设计，再出稿
 
 - **HTML（默认）**：`ppt_outline` → 制作 HTML → `html_create` → `ppt_create(html_path, ...)`。长稿可先写 HTML 草稿文件，再传 `draft_path`。先检查预览与 `ART_*` / `RUI_*` 提示。
@@ -101,11 +105,11 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 | 项目 | 要求 | 说明 |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.4.0-alpha.1`（0.4.x） | 插件以 `engines.dsh: ^0.4.0-alpha.1` 判定兼容性，并声明 20 项 `@deepseek-ai/*` 对等依赖（其中 19 项 DSH 包为 `^0.4.0-alpha.1`，`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`）。版本不匹配时插件被拒绝加载，PPT 模式与 22 项核心工具都不会挂载 |
-| Node.js | `>= 20.19.0` | `package.json` 的 `engines.node` 声明 |
+| DeepSeek Harness | `0.4.0-alpha.1`（0.4.x） | 插件以 `engines.dsh: ^0.4.0-alpha.1` 判定兼容性；DSH 的判定是 `semver.satisfies(运行时版本, 范围, { includePrerelease: true })`，覆盖 `0.4.0-alpha.1` 起至 `0.5.0-0` 之前的所有 0.4.x（含 0.4.x 的 alpha/beta/rc 预发布与正式版），不覆盖 `0.5.0` 及以上的预发布或更低版本。存在 `engines.dsh` 时 DSH 只按它判定、忽略 peer 范围；不满足时插件被拒绝加载（可用 `dsh plugin allow-version` 授予精确版本豁免），PPT 模式与 23 项核心工具都不会挂载。另声明 20 项 `@deepseek-ai/*` 对等依赖（19 项 DSH 包为 `^0.4.0-alpha.1`，`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`）与必需 peer `sharp ^0.35.3` |
+| Node.js | `^24.22.3` 或 `>= 26.13.1` | DSH 0.4 宿主的要求，`package.json` 的 `engines.node` 同步声明 |
 | 操作系统 | Windows / macOS / Linux | `package.json` 的 `os` 只声明 `win32`、`darwin`、`linux`；其它平台在插件加载期抛 `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium 系浏览器 | 本机已安装 Chrome、Chromium 或 Edge | HTML 校验渲染、`browser_visit` 与 HTML 预览截图都靠它。不需要 `playwright install`：插件只探测本机可执行文件，再用 `chromium.launch({ executablePath })` 显式启动 |
-| `sharp` | 必需，但声明为可选（见下一节） | 图片元数据校验、回渲图归一化与联系表拼版 |
+| `sharp` | 必需（`peerDependencies`，见下文） | 图片元数据校验、回渲图归一化与联系表拼版 |
 
 运行时 npm 依赖：
 
@@ -121,13 +125,13 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 除 `happy-dom` 外，以上依赖全部在模块顶层静态导入。它们是**加载期硬依赖**：任何一项缺失都会让插件整体加载失败，而不是某个工具单独降级。
 
-### 可选（增强能力）
+`sharp` 是**必需的对等依赖**：`package.json` 把它声明在 `peerDependencies` 里（`^0.35.3`），不放进 `dependencies`，也不带 `optional` 标记——原生副本由 DSH 宿主提供，插件复用宿主单例。`src/image-search.ts`、`src/python.ts`、`src/ppt-image.ts`、`src/quality.ts` 都在模块顶层静态 `import sharp from 'sharp'`，没有 try/catch 兜底，缺失时插件整体加载失败；包管理器安装时也会把缺失的 peer 报告出来。
 
-**`sharp`：声明为可选，实际必需。** `package.json` 把它放进 `peerDependencies`，并在 `peerDependenciesMeta` 里标记 `optional: true`；但 `src/image-search.ts`、`src/python.ts`、`src/ppt-image.ts`、`src/quality.ts` 都在顶层静态 `import sharp from 'sharp'`，且没有 try/catch 兜底。缺失时插件同样整体加载失败，与这份可选声明矛盾。**请按必需依赖提供 `sharp`。**
+### 可选（增强能力）
 
 **PPT 渲染器。** 缺了不影响出 PPTX，但会失去全部逐页回渲证据与视觉质检，`ppt_image` 返回 `not_available`。候选程序与回退顺序见下一节。
 
-**Python 分析运行时。** 只有 `python_execute` 需要，用于绘制数据图表与图像处理。可执行文件默认为 Windows `python`、macOS / Linux `python3`，可用配置项 `pythonExecutable` 覆盖。必须先装好 `matplotlib`、`Pillow`、`opencv-python`：每次执行前会跑一次 `import matplotlib, PIL, cv2` 预检，失败抛 `PYTHON_DEPENDENCY_MISSING`。执行环境固定 `MPLBACKEND=Agg`，不弹窗。
+**Python 分析运行时。** 只有 `python` 工具需要，用于绘制数据图表与图像处理。可执行文件默认为 Windows `python`、macOS / Linux `python3`，可用配置项 `pythonExecutable` 覆盖。必须先装好 `matplotlib`、`Pillow`、`opencv-python`：同一可执行文件与工作区首次执行前会跑一次 `import matplotlib, PIL, cv2` 预检，成功结果会缓存（失败不缓存，下次重试），失败抛 `PYTHON_DEPENDENCY_MISSING`。执行环境固定 `MPLBACKEND=Agg`，不弹窗。
 
 ### 外部程序与回退顺序
 
@@ -141,7 +145,7 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 | `screencapture` | macOS 的 PowerPoint 兜底：截屏放映窗口 | — | `/usr/sbin/screencapture` | — | macOS 的 `powerpoint` 后端不可用 |
 | LibreOffice（`soffice`） | 跨平台回渲第一步：PPTX → PDF | `soffice.exe`、`soffice`，以及 `%ProgramFiles%`、`%ProgramFiles(x86)%`、`%LOCALAPPDATA%` 下的 `LibreOffice\program\soffice.exe` | `soffice`、`/Applications/LibreOffice.app/Contents/MacOS/soffice` | `soffice`、`libreoffice`、`/usr/bin/soffice`、`/usr/bin/libreoffice` | LibreOffice 后端不可用 |
 | Poppler（`pdftoppm`） | 回渲第二步：PDF → PNG | `pdftoppm.exe`、`pdftoppm` | `pdftoppm` | `pdftoppm` | **整个 LibreOffice 后端不可用**：`soffice` 与 `pdftoppm` 必须同时存在 |
-| Python | 数据图表与图像处理 | `python` | `python3` | `python3` | `python_execute` 抛 `PYTHON_DEPENDENCY_MISSING` |
+| Python | 数据图表与图像处理 | `python` | `python3` | `python3` | `python` 工具抛 `PYTHON_DEPENDENCY_MISSING` |
 
 浏览器探测顺序：配置项 `browserExecutable` → `playwright-core` 记录的浏览器路径 → 上表中的系统候选。
 
@@ -152,6 +156,8 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 - **Linux**：只有 `libreoffice`
 
 所有候选都不可用时**不抛错**：`ppt_image` 返回 `not_available`，质检报告写入 `render_status: not_available` 并追加一条 `RENDERER_NOT_AVAILABLE` 警告，自动视觉层同步为 `not_available`。也就是说没有渲染器仍能产出 PPTX，但拿不到任何逐页回渲证据。
+
+`ppt_image` 的 `backend` 枚举按当前平台裁剪（例如 Linux 上只有 `libreoffice` / `auto`）。只有当本次调用确实会启动原生应用（Keynote 或 PowerPoint，且该应用在本机存在）时，插件才通过 `tools/pre-execute` 向用户请求授权；LibreOffice 在沙箱内无头渲染，不触发该审批。
 
 ### 网络与隐私
 
@@ -164,7 +170,7 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 `image_search` 的请求约束：15 秒超时、`redirect: 'error'`（不跟随重定向）、单响应上限 2 MiB、结果按查询缓存 10 分钟（降级结果不缓存，下次会真正重试）。
 
-`browser_visit` 与 `image_search` 的候选图片 URL 共用同一套 SSRF 防护：只允许 `http` / `https`；拒绝带用户名或密码的 URL；只允许 80 / 443 端口；拒绝 `localhost`、`*.localhost`、`*.local`、`*.internal`；域名解析后逐个校验地址，环回、私有段、链路本地（含云元数据地址）、CGNAT、组播与保留段一律拒绝。浏览器上下文里的每个请求都经过同一条拦截路由，命中即中止。
+`browser_visit` 与 `image_search` 的候选图片 URL 共用同一套 SSRF 防护：只允许 `http` / `https`；拒绝带用户名或密码的 URL；只允许 80 / 443 端口；拒绝 `localhost`、`*.localhost`、`*.local`、`*.internal`；域名解析后逐个校验地址，环回、私有段、链路本地（含云元数据地址）、CGNAT、组播与保留段一律拒绝（IPv4 与 IPv6，包括 IPv4-mapped/compatible、NAT64、6to4 等内嵌形式）。浏览器上下文里的每个请求都经过同一条拦截路由，命中即中止；WebSocket（`ws://` / `wss://`）同样被拦截并关闭。
 
 HTML 侧没有外链：`html_create` 拒绝非本地资源引用和含远程 / data / file 资源的 CSS；PPT 模式里 `dsh-tool-web` 的 `fetch` 已关闭，该工具只做搜索。
 
@@ -291,6 +297,8 @@ ppt_themes(theme_id="carbon-blueprint", motif_id="square-grid")  # 生成纹样 
 ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 ```
 
+带 `theme_id` 的调用只返回该主题的完整配方（`theme`，以及可选的 `pages` / `motif`），不再附带全量 `themes` 目录；只有不传 `theme_id` 时才返回主题目录。`motif_id` 与 `page_types` 不能同时传。
+
 ### 生成式装饰纹样
 
 装饰不再只有圆、线和长方形。`ppt_themes(theme_id, motif_id=...)` 按主题配色生成 15 类自包含 SVG，返回 `svg_base`（浅色组）与 `svg_inverse`（反色组）：
@@ -361,9 +369,9 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 `ppt_fonts` 有两个取样范围：
 
 - `scope=registry`（默认）：插件内置的推荐字体表，并按角色给出确定性推荐。
-- `scope=installed`：**本机实际安装的全部字体面**，每一项都带 PANOSE、pitch/family 字节、charset、字重、字形数、拉丁与中日韩覆盖，以及字体自身的嵌入许可位（`fs_type` / `embeddable`）。
+- `scope=installed`：**本机实际安装的全部字体面**，每一项都带 PANOSE、pitch/family 字节、charset、字重、字形数、拉丁与中日韩覆盖（CJK 覆盖按 U+3400–U+9FFF 统计），以及字体自身的嵌入许可位（`fs_type` / `embeddable`）。单次默认最多返回 200 个字体面，可用 `limit` 调到 2000，被截断时返回 `warnings`。
 
-`ppt_outline` 的 `title_font` / `body_font` 因此不再受内置表限制：**任何本机已安装的字体家族都可以直接指定**。只有当某个家族不在内置表里时，插件才会去扫描系统字体目录（要读取每个字体文件），因此常见路径没有额外开销。
+`ppt_outline` 的 `title_font` / `body_font` 因此不再受内置表限制：**任何本机已安装的字体家族都可以直接指定**（支持族名、PostScript 名与字重/样式后缀；只有当请求的家族不在内置表里时，插件才会扫描系统字体目录并读取字体文件，因此常见路径没有额外开销）。`html_create` 也接受注册表内或本机已安装的字体族；如果 HTML 声明的主字体在本机未安装，会抛 `PPT_DEPENDENCY_MISSING`。
 
 把磁盘上的字体文件装进当前用户字体目录，之后就能在稿件里直接引用：
 
@@ -374,6 +382,8 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 - 安装是**用户级**的，不需要管理员权限：Windows 写入 `%LOCALAPPDATA%\Microsoft\Windows\Fonts` 并登记 `HKCU` 下的字体项，macOS 写入 `~/Library/Fonts`，Linux 写入 `~/.local/share/fonts` 并尽力刷新 `fc-cache`。
 - 先跑 `dry_run: true`，只会计算目标路径与家族名，不落盘、不写注册表。
 - 返回值带 `uninstall_hint`，便于手工卸载。
+
+`ppt_fonts` 默认只读查询；只有传入 `install_path` 且未设 `dry_run: true` 时才会写盘（Windows 还会写 `HKCU` 注册表）。`install_path` 接受工作区相对路径，或位于工作区内的绝对路径（工作区外的路径会被拒绝）的 `.ttf` / `.otf` / `.ttc`，结果在 `installed_font` 字段里返回。
 
 关于把字体**嵌进 PPTX 文件本身**：PowerPoint 的原生嵌入部件（`ppt/fonts/*.fntdata`）是 EOT 容器，内部为 MicroType Express 压缩的 TrueType 数据，本插件不生成该格式。需要跨机器保真时，请用 `ppt_fonts` 把字体装到目标机器，或随产物分发字体文件后在目标机器安装。
 
@@ -417,6 +427,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 | `ppt/slides/slideN.xml` | 用新页面替换 |
 | `ppt/slides/_rels/slideN.xml.rels` | 跟着替换，图片引用重指向 |
 | `ppt/notesSlides/notesSlideN.xml` | 跟着替换（备注与页面同源） |
+| `ppt/notesSlides/_rels/notesSlideN.xml.rels` | 跟着替换，备注页的媒体引用同样重指向 |
 | `ppt/media/*` | 新图按内容哈希去重后加入；不再被任何页引用的旧图剪掉 |
 | 其它所有部件 | **字节不变**，包括未改页、母版、主题、你在 PowerPoint 里的手改 |
 
@@ -427,6 +438,8 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 1. **页数不能就地增减**：outline 页数与稿件不一致时整份重建，结果标 `mode=full` 并在 `warnings` 里说明（插入/删除页属于重排，不是改稿）。
 2. **修订沿用原设计源**：HTML 修改后重新调用 `html_create` 更新预览；SVG 修改后传入 `svg_path`。仅保留旧大纲的历史稿需先补做设计源。
 3. 修订后 `report.json` 重算结构层并绑定新稿；需要重新回渲和审稿，旧报告或旧预览不能给新稿定稿。
+
+如果按页拼出的包没有通过结构校验，`ppt_update` 会拒绝这次 patch 并退回整份重建（`mode=full`），在 `warnings` 里写明原因——调用方仍会拿到一份有效 PPTX，而不是硬失败。
 
 ## Office 文档车道：和 PPT 一起交付附件
 
@@ -453,7 +466,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 两种现象在把车道纳入允许面之后都消失了。
 
-启用方式：把 `dsh-office-tools` 挂进 profile 的 `dsh.profile.bundles`（如 `github:kw78/dsh-office-tools`）即可。**它自带的 `enablePptTools` 必须保持 `true`**：`ppt_read` 与 `ppt_create` 是同一个注册函数里的两项，关掉它虽然能避开与 `ppt_create` 的争名，但会连 `ppt_read` 一起消失，车道变成 `partial (6/7)`。dsh-office-tools 自己的 README 建议「与专门的 PPT 插件共存时设成 false」，那是对没有作用域遮蔽的旧版 DSH 的说法，在本插件 + DSH 0.2 下不需要。
+启用方式：把 `dsh-office-tools` 挂进 profile 的 `dsh.profile.bundles`（如 `github:kw78/dsh-office-tools`）即可。**它自带的 `enablePptTools` 必须保持 `true`**：`ppt_read` 与 `ppt_create` 是同一个注册函数里的两项，关掉它虽然能避开与 `ppt_create` 的争名，但会连 `ppt_read` 一起消失，车道变成 `partial (6/7)`。dsh-office-tools 自己的 README 建议「与专门的 PPT 插件共存时设成 false」，那是对没有作用域遮蔽的旧版 DSH 的说法，在本插件 + DSH 0.4 下不需要。
 
 缺席时（例如 headless 只挂 dsh-ppt）没有文档车道，启动诊断写 `office document lane not mounted (no dsh-office-tools in this composition)`，状态仍是 ready；只挂了一半时写 `partial (n/7; missing …)`，`tools` 诊断降为 `degraded` 并在日志里点名缺失项。
 
@@ -483,7 +496,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ## 多 Agent 协作流程
 
-一份 PPT 也可以由多个 agent 分工完成：一个搜图、一个找材料、一个出框架（大纲 + Art Direction）、主 agent 整合并交付。插件只提供固定的 22 项核心工具（宿主挂载 `dsh-office-tools` 时再加 7 项 Office 文档工具）与一套强校验的工件契约，分工由会话层编排。
+一份 PPT 也可以由多个 agent 分工完成：一个搜图、一个找材料、一个出框架（大纲 + Art Direction）、主 agent 整合并交付。插件只提供固定的 23 项核心工具（宿主挂载 `dsh-office-tools` 时再加 7 项 Office 文档工具）与一套强校验的工件契约，分工由会话层编排。PPT 模式的工具面是锁定的：继承自宿主但不在允许面内的工具会被 deny，后续由其他插件挂载的外来工具也会在审计时被动态 deny 并记录告警（`run_code` 是宿主 PTC 传输，不在审计范围内）；Office 文档车道是唯一的可选允许面。
 
 - 🔍 **搜图 agent**：只往候选池写图片候选，不碰工件目录。搜索与落盘是两件事，冻结素材是主 agent 的活。
 - 📚 **材料 agent**：只写带来源的研究笔记与结构化数据点。
@@ -496,7 +509,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 <details>
 <summary><b>Q: 生成的 PPT 在我的 Office / WPS 里打开会排版错乱吗？</b></summary>
-不会。系统内置了多平台字体兼容适配方案（优先采用微软雅黑、苹方、思源黑体等主流系统字体），确保在不同设备与办公软件中打开时文字排版依然稳定美观。
+插件只使用当前机器已安装的字体（注册表推荐 + 本机字体清单），并在 `ppt_outline` / `html_create` 阶段按本机实际安装情况做确定性替换与校验；但它**不会把字体嵌入 PPTX**。换一台没有这些字体的机器打开时，PowerPoint / Keynote / WPS 会用本机字体替代，版式可能变化。需要跨机器保真时，请用 `ppt_fonts(install_path=...)` 在目标机器安装字体，或随产物分发字体文件后安装。
 </details>
 
 <details>
@@ -524,7 +537,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 | [fontkit](https://github.com/foliojs/fontkit) | `2.0.4` | 本机字体枚举、PANOSE / 字距族 / 嵌入许可解析 |
 | [happy-dom](https://github.com/capricorn86/happy-dom) | `20.0.11` | HTML 幻灯片校验用的 DOM 实现；按需 `import()`，不让宿主启动变重 |
 | [playwright-core](https://github.com/microsoft/playwright) | `1.62.1` | 只读研究页的浏览 / 点击 / 滚动与截图 |
-| [sharp](https://github.com/lovell/sharp) | `^0.35.3`（可选 peer，复用 DSH 宿主单例） | 图像处理与规格化 |
+| [sharp](https://github.com/lovell/sharp) | `^0.35.3`（必需 peer，复用 DSH 宿主单例） | 图像处理与规格化 |
 | [zod](https://github.com/colinhacks/zod) / [schemastery](https://github.com/shigma/schemastery) | `4.4.3` / `3.18.0` | 工件契约与插件配置的 schema 校验 |
 
 > 第三方依赖各自保留原始许可（PptxGenJS / fflate / fontkit / happy-dom / zod 为 MIT，playwright 与 sharp 为 Apache-2.0）；本仓库不复制、不分发它们的源码，只以依赖形式引用。
@@ -548,6 +561,21 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 ### 宿主 SDK
 
 `@deepseek-ai/*`（`cordis`、`dsh-agent-preset-registry`、`dsh-agent-preset`、`dsh-sandbox`、`dsh-subprocess`、`dsh-tools`、`dsh-tool-registry-native` 等）是 DeepSeek Harness 的宿主契约，以 `peerDependencies` 声明（DSH 包 `^0.4.0-alpha.1`，`@deepseek-ai/cordis` 为 `^4.2.2-alpha.3`），不随本插件分发；兼容性由 `engines.dsh`（`^0.4.0-alpha.1`）判定。
+
+## 开发与测试
+
+```bash
+pnpm install
+pnpm run typecheck        # tsc --noEmit
+pnpm run test:unit        # 默认 pnpm test 同此：只跑 tests/unit 与 tests/contract
+pnpm run test:integration # 真实子进程 / 浏览器 / OOXML / 渲染器集成测试（依赖本机环境）
+pnpm run build            # 生成 lib/（lib/ 随仓库提交，供 git 直装免构建）
+pnpm run test:e2e         # 针对已构建 lib/ 的冒烟测试，并用真实 DSH launcher 验证 bundle 组合（需先 build）
+pnpm run test:all         # 全部测试（unit + contract + integration + e2e）
+pnpm run pack:check       # npm pack --dry-run，确认 README 引用的 docs/ 与 assets/ 都进包
+```
+
+CI（`.github/workflows/ci.yml`）按顺序执行 typecheck → `test:unit` → build → 检查 `lib/` 与全新构建一致 → `test:e2e` → `pack:check`；如果改了 `src/` 请一并 `pnpm run build` 并提交 `lib/`，否则 CI 的 `git status --porcelain -- lib` 检查会失败。
 
 ## 开源协议
 

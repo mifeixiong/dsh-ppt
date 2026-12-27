@@ -114,6 +114,12 @@ describe('browser visit target resolution', () => {
     await expect(visitUrl(root, 'ftp://example.com/deck.html')).rejects.toMatchObject({ code: 'BROWSER_URL_BLOCKED' })
   })
 
+  it('wraps DNS failures as a browser URL block instead of falling back to a local path', async () => {
+    const { root } = await fixture()
+    await expect(visitUrl(root, 'https://definitely-not-real.invalid/deck.html'))
+      .rejects.toMatchObject({ code: 'BROWSER_URL_BLOCKED', message: expect.stringContaining('cannot resolve host') })
+  })
+
   it('keeps resolving workspace relative paths', async () => {
     const { root, deck } = await fixture()
     const url = await visitUrl(root, 'ppt-output/deck/deck.html')

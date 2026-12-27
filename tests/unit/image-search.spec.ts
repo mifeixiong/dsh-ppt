@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { allocateArtifactDirectory } from '../../src/artifacts.ts'
-import { describeImageSearchDegradation, freezeImageAsset, ImageSearchRuntime } from '../../src/image-search.ts'
+import {
+  describeImageSearchDegradation, freezeImageAsset, IMAGE_SEARCH_CACHE_LIMIT, ImageSearchRuntime,
+} from '../../src/image-search.ts'
 import { createTestWorkspace } from '../helpers/workspace.ts'
 
 function json(value: unknown, status = 200): Response {
@@ -114,6 +116,88 @@ describe('zero-configuration image search', () => {
     } finally {
       await workspace.cleanup()
     }
+  })
+})
+
+describe('image search resilience', () => {
+  it('deduplicates candidates before deciding a provider was insufficient', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'api.openverse.org') return json({ results: [
+        { url: 'https://images.example/same.jpg', foreign_landing_url: 'https://source.example/same', title: 'Same', width: 1600, height: 900 },
+        { url: 'https://images.example/same.jpg', foreign_landing_url: 'https://source.example/same', title: 'Same duplicate', width: 1600, height: 900 },
+      ] })
+      return json({ query: { pages: { 1: {
+        title: 'File:Extra.jpg', fullurl: 'https://commons.example/wiki/File:Extra.jpg',
+        imageinfo: [{ url: 'https://upload.example/extra.jpg', width: 1600, height: 900, mime: 'image/jpeg', extmetadata: {} }],
+      } } } })
+    })
+    const result = await new ImageSearchRuntime(fetcher, publicUrl).search('duplicate topic', 2, 'landscape')
+    expect(result.providers_used).toEqual(['openverse', 'wikimedia-commons'])
+    expect(result.results.map(item => item.image_url)).toEqual([
+      'https://images.example/same.jpg', 'https://upload.example/extra.jpg',
+    ])
+    expect(result.warnings).not.toContain('insufficient_results:1/2')
+  })
+
+  it('times out a stalled image download request', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const paths = await allocateArtifactDirectory(workspace.root, 'Timeout request')
+      const fetcher = vi.fn((_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')))
+      }))
+      await expect(freezeImageAsset(workspace.root, paths.root, {
+        image_url: 'https://93.184.216.34/image.png', source_page: 'https://93.184.216.34/source',
+        provider: 'openverse', title: 'Slow image', license: 'unknown', license_verified: false,
+      }, fetcher, undefined, 50)).rejects.toMatchObject({
+        code: 'IMAGE_ASSET_INVALID', message: expect.stringContaining('timed out'),
+      })
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('times out a stalled image body stream and keeps caller aborts as PPT_ABORTED', async () => {
+    const workspace = await createTestWorkspace()
+    try {
+      const paths = await allocateArtifactDirectory(workspace.root, 'Timeout body')
+      const stalled = async () => new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 })
+      const candidate = {
+        image_url: 'https://93.184.216.34/image.png', source_page: 'https://93.184.216.34/source',
+        provider: 'openverse' as const, title: 'Stalled body', license: 'unknown', license_verified: false as const,
+      }
+      await expect(freezeImageAsset(workspace.root, paths.root, candidate, stalled, undefined, 50)).rejects.toMatchObject({
+        code: 'IMAGE_ASSET_INVALID', message: expect.stringContaining('timed out'),
+      })
+      const controller = new AbortController()
+      const cancel = async (_input: string | URL | Request, init?: RequestInit) => {
+        controller.abort('cancelled')
+        throw init?.signal?.reason ?? new DOMException('aborted', 'AbortError')
+      }
+      await expect(freezeImageAsset(workspace.root, paths.root, candidate, cancel, controller.signal, 5_000))
+        .rejects.toMatchObject({ code: 'PPT_ABORTED' })
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('bounds the search cache and evicts the oldest entry', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      return json({ results: [{
+        url: `https://images.example/${url.searchParams.get('q')}.jpg`,
+        foreign_landing_url: 'https://source.example/x', title: 'X', width: 1600, height: 900,
+      }] })
+    })
+    const runtime = new ImageSearchRuntime(fetcher, publicUrl)
+    for (let index = 0; index < IMAGE_SEARCH_CACHE_LIMIT + 5; index += 1) {
+      await runtime.search(`topic ${index}`, 1, 'landscape')
+    }
+    const cache = (runtime as unknown as { cache: Map<string, unknown> }).cache
+    expect(cache.size).toBeLessThanOrEqual(IMAGE_SEARCH_CACHE_LIMIT)
+    expect((await runtime.search('topic 0', 1, 'landscape')).cache_hit).toBe(false)
+    expect((await runtime.search(`topic ${IMAGE_SEARCH_CACHE_LIMIT + 4}`, 1, 'landscape')).cache_hit).toBe(true)
   })
 })
 

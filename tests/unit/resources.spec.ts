@@ -1,8 +1,9 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { allocateArtifactDirectory, SourceManifest } from '../../src/artifacts.ts'
 import { resolveRegisteredFont, type DiscoveredFont } from '../../src/fonts.ts'
+import { createPptRuntime } from '../../src/runtime.ts'
 import { SessionResourceRegistry } from '../../src/session-resources.ts'
 import { createTestWorkspace } from '../helpers/workspace.ts'
 
@@ -30,6 +31,86 @@ describe('session resources and artifacts', () => {
       await registry.dispose()
       await workspace.cleanup()
     }
+  })
+
+  it('rolls back a failed release, keeps only failed cleanup tracked, and retries', async () => {
+    const workspace = await createTestWorkspace()
+    const registry = new SessionResourceRegistry()
+    try {
+      const owner = { agentId: 'a', sessionId: 'retry' }
+      registry.open(owner, workspace.root)
+      const temporary = join(workspace.root, 'temporary-retry')
+      await mkdir(temporary)
+      await writeFile(join(temporary, 'file.txt'), 'x')
+      registry.trackTemporaryPath(owner, temporary)
+      const order: string[] = []
+      let attempts = 0
+      registry.track(owner, { label: 'first', dispose() { order.push('first') } })
+      registry.track(owner, {
+        label: 'flaky',
+        dispose() {
+          order.push('flaky')
+          attempts += 1
+          if (attempts === 1) throw new Error('resource busy')
+        },
+      })
+      await expect(registry.release(owner)).rejects.toBeInstanceOf(AggregateError)
+      // Reverse tracking order, and both disposals were attempted despite the failure.
+      expect(order).toEqual(['flaky', 'first'])
+      expect(registry.state(owner)?.resourceCount).toBe(1)
+      expect(registry.state(owner)?.temporaryPaths.size).toBe(0)
+      await expect(lstat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
+      await registry.release(owner)
+      expect(attempts).toBe(2)
+      expect(registry.state(owner)).toBeUndefined()
+    } finally {
+      await registry.dispose()
+      await workspace.cleanup()
+    }
+  })
+
+  it('rolls back the disposed flag when session disposal fails so it can be retried', async () => {
+    const workspace = await createTestWorkspace()
+    const registry = new SessionResourceRegistry()
+    try {
+      const owner = { agentId: 'a', sessionId: 'dispose-retry' }
+      registry.open(owner, workspace.root)
+      let attempts = 0
+      registry.track(owner, {
+        label: 'flaky',
+        dispose() {
+          attempts += 1
+          if (attempts === 1) throw new Error('still busy')
+        },
+      })
+      await expect(registry.dispose()).rejects.toBeInstanceOf(AggregateError)
+      expect(registry.state(owner)?.resourceCount).toBe(1)
+      await registry.dispose()
+      expect(attempts).toBe(2)
+      expect(registry.state(owner)).toBeUndefined()
+    } finally {
+      await workspace.cleanup()
+    }
+  })
+
+  it('disposes runtime services with allSettled so one failure does not skip the other', async () => {
+    const runtime = createPptRuntime()
+    let browserAttempts = 0
+    const browserDispose = vi.fn(async () => {
+      browserAttempts += 1
+      if (browserAttempts === 1) throw new Error('browser stuck')
+    })
+    const resourcesDispose = vi.fn(async () => undefined)
+    ;(runtime.browser as unknown as { dispose: () => Promise<void> }).dispose = browserDispose
+    ;(runtime.resources as unknown as { dispose: () => Promise<void> }).dispose = resourcesDispose
+    await expect(runtime.dispose()).rejects.toBeInstanceOf(AggregateError)
+    expect(resourcesDispose).toHaveBeenCalledTimes(1)
+    await expect(runtime.dispose()).resolves.toBeUndefined()
+    expect(browserDispose).toHaveBeenCalledTimes(2)
+    expect(resourcesDispose).toHaveBeenCalledTimes(2)
+    // Once disposal succeeds it is idempotent.
+    await runtime.dispose()
+    expect(browserDispose).toHaveBeenCalledTimes(2)
   })
 
   it('allocates deterministic non-overwriting directories and appends hashed source records', async () => {

@@ -69,6 +69,10 @@ export declare function describeImageSearchDegradation(result: {
 }): ImageSearchDegradation;
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type UrlValidator = (input: string) => Promise<URL>;
+/** Upper bound on cached search answers; expired and oldest entries are evicted first. */
+export declare const IMAGE_SEARCH_CACHE_LIMIT = 100;
+/** Hard deadline for downloading one selected image, body included. */
+export declare const IMAGE_DOWNLOAD_TIMEOUT_MS = 30000;
 export declare class ImageSearchRuntime {
     private readonly fetcher;
     private readonly validateUrl;
@@ -77,6 +81,7 @@ export declare class ImageSearchRuntime {
     private readonly strictOnUnavailable;
     constructor(fetcher?: FetchLike, validateUrl?: UrlValidator, options?: ImageSearchRuntimeOptions);
     search(queryInput: string, countInput?: number, orientation?: ImageOrientation, signal?: AbortSignal): Promise<ImageSearchResult>;
+    private storeCache;
     private request;
     private openverse;
     private commons;
@@ -89,5 +94,5 @@ export interface FrozenImageAsset {
     size: number;
     manifest: SourceAssetRecord;
 }
-export declare function freezeImageAsset(workspace: string, artifactRoot: string, candidate: ImageCandidate, fetcher?: FetchLike, signal?: AbortSignal): Promise<FrozenImageAsset>;
+export declare function freezeImageAsset(workspace: string, artifactRoot: string, candidate: ImageCandidate, fetcher?: FetchLike, signal?: AbortSignal, timeoutMs?: number): Promise<FrozenImageAsset>;
 export {};

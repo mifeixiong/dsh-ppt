@@ -117,6 +117,18 @@ describe('paint XML', () => {
     )
   })
 
+  it('keeps a paint alpha as a:alpha and multiplies it with the shape opacity', () => {
+    expect(paintXml({ type: 'solid', color: 'FF0000', alpha: 0.5 })).toBe(
+      '<a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill>',
+    )
+    expect(paintXml({ type: 'solid', color: 'FF0000', alpha: 0.5 }, 0.5)).toBe(
+      '<a:solidFill><a:srgbClr val="FF0000"><a:alpha val="25000"/></a:srgbClr></a:solidFill>',
+    )
+    expect(paintXml({ type: 'solid', color: 'FF0000', alpha: 1 })).toBe(
+      '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>',
+    )
+  })
+
   it('normalizes a short hex spelling to an uppercase RGB value', () => {
     expect(paintXml({ type: 'solid', color: '#a1b2c3' })).toBe(
       '<a:solidFill><a:srgbClr val="A1B2C3"/></a:solidFill>',
@@ -171,6 +183,20 @@ describe('paint XML', () => {
 
     expect(xml).toContain('<a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="30000"/></a:srgbClr></a:gs>')
     expect(xml).toContain('<a:gs pos="100000"><a:srgbClr val="00FF00"><a:alpha val="30000"/></a:srgbClr></a:gs>')
+  })
+
+  it('combines a per-stop alpha with the shape opacity', () => {
+    const xml = paintXml({
+      type: 'linear',
+      angleDeg: 0,
+      stops: [
+        { offset: 0, color: 'FF0000', alpha: 0.5 },
+        { offset: 1, color: '00FF00' },
+      ],
+    }, 0.5)
+
+    expect(xml).toContain('<a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="25000"/></a:srgbClr></a:gs>')
+    expect(xml).toContain('<a:gs pos="100000"><a:srgbClr val="00FF00"><a:alpha val="50000"/></a:srgbClr></a:gs>')
   })
 
   it('emits a radial gradient as fillToRect around the focus point', () => {
@@ -237,11 +263,37 @@ describe('stroke XML', () => {
     )
   })
 
-  it('emits a custom dash pair as 1000ths of a percent of the line width', () => {
-    expect(strokeXml({ paint: solid, widthPx: 1, dash: { custom: { d: 300, sp: 150 } } })).toBe(
+  it('emits custom dash pairs in 1/1000 of a percent of the line width', () => {
+    expect(strokeXml({ paint: solid, widthPx: 1, dash: { custom: [{ d: 300000, sp: 150000 }] } })).toBe(
       '<a:ln w="9525"><a:solidFill><a:srgbClr val="112233"/></a:solidFill>'
         + '<a:custDash><a:ds d="300000" sp="150000"/></a:custDash></a:ln>',
     )
+  })
+
+  it('emits one a:ds per custom dash/gap pair so multi-length patterns survive', () => {
+    const xml = strokeXml({
+      paint: solid,
+      widthPx: 2,
+      dash: { custom: [{ d: 500000, sp: 300000 }, { d: 200000, sp: 100000 }, { d: 50000, sp: 300000 }] },
+    })
+
+    expect(xml).toContain(
+      '<a:custDash><a:ds d="500000" sp="300000"/><a:ds d="200000" sp="100000"/>'
+        + '<a:ds d="50000" sp="300000"/></a:custDash>',
+    )
+  })
+
+  it('emits a custom dash and a preset as alternatives in schema order', () => {
+    const xml = strokeXml({
+      paint: solid,
+      widthPx: 1,
+      dash: { custom: [{ d: 100000, sp: 100000 }] },
+      join: 'round',
+    })
+
+    expect(xml.indexOf('<a:solidFill>')).toBeLessThan(xml.indexOf('<a:custDash>'))
+    expect(xml.indexOf('<a:custDash>')).toBeLessThan(xml.indexOf('<a:round/>'))
+    expect(xml).not.toContain('<a:prstDash')
   })
 
   it('emits each join as its own element', () => {

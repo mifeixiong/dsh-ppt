@@ -7,7 +7,10 @@ import { rewriteZip } from './zip.ts'
  * behind the headline, the way a print layout repeats a word in a lighter ink.
  * The browser carries it as a text leaf with `opacity`, but pptxgenjs has no
  * text-alpha option, so the finished package is rewritten to put an alpha value
- * on every run colour inside that named text shape. The text stays editable.
+ * on every run colour inside that named text shape. A run colour may already
+ * carry an `<a:alpha>` child (an `rgba()` colour), in which case the element
+ * opacity is multiplied into that alpha instead of replacing it. The text stays
+ * editable.
  */
 
 export interface TextOpacityEntry {
@@ -22,10 +25,33 @@ const SLIDE_PART = /^ppt\/slides\/slide(\d+)\.xml$/u
 const SHAPE = /<p:sp\b[\s\S]*?<\/p:sp>/gu
 const SHAPE_NAME = /<p:cNvPr\b[^>]*\bname="([^"]*)"/u
 const TEXT_BODY = /<p:txBody>[\s\S]*?<\/p:txBody>/u
-const TEXT_COLOR = /<a:srgbClr\b([^>]*?)\/>/gu
+/**
+ * A run colour with no alpha is self-closing; one that already carries an
+ * `<a:alpha>` child (pptxgenjs writes this for an `rgba()` colour) is a paired
+ * element. Both forms must match, or the element opacity is dropped whenever
+ * the colour itself is translucent.
+ */
+const TEXT_COLOR = /<a:srgbClr\b([^>]*?)(?:\/>|>([\s\S]*?)<\/a:srgbClr>)/gu
+const ALPHA_ELEMENT = /<a:alpha\b[^>]*\/>/u
+const ALPHA_VALUE = /\bval="(\d+)"/u
+const PERCENT_UNITS = 100_000
 
 function alphaValue(opacity: number): number {
-  return Math.round(Math.max(0, Math.min(1, opacity)) * 100000)
+  return Math.round(Math.max(0, Math.min(1, opacity)) * PERCENT_UNITS)
+}
+
+/**
+ * Multiply the element opacity into a colour's existing `<a:alpha>` child, or
+ * add one when the colour is opaque.
+ */
+function applyOpacity(children: string, opacity: number): string {
+  const clamped = Math.max(0, Math.min(1, opacity))
+  const existing = ALPHA_ELEMENT.exec(children)
+  if (existing === null) return `${children}<a:alpha val="${alphaValue(clamped)}"/>`
+  const parsed = Number(ALPHA_VALUE.exec(existing[0])?.[1])
+  const current = Number.isFinite(parsed) ? Math.max(0, Math.min(PERCENT_UNITS, parsed)) : PERCENT_UNITS
+  const combined = Math.max(0, Math.min(PERCENT_UNITS, Math.round(clamped * current)))
+  return children.replace(ALPHA_ELEMENT, `<a:alpha val="${combined}"/>`)
 }
 
 function namedShape(xml: string, id: string): { start: number; end: number; text: string } | undefined {
@@ -43,10 +69,10 @@ export function injectTextOpacity(xml: string, entries: readonly TextOpacityEntr
     if (shape === undefined) {
       throw new PptError('PPT_CREATE_INVALID_PACKAGE', `slide XML has no text shape named ${entry.id}`)
     }
-    const alpha = alphaValue(entry.opacity)
     const patched = shape.text.replace(TEXT_BODY, body => body.replace(
       TEXT_COLOR,
-      (_match, attributes: string) => `<a:srgbClr${attributes}><a:alpha val="${alpha}"/></a:srgbClr>`,
+      (_match, attributes: string, children: string | undefined) =>
+        `<a:srgbClr${attributes}>${applyOpacity(children ?? '', entry.opacity)}</a:srgbClr>`,
     ))
     if (patched === shape.text) continue
     output = `${output.slice(0, shape.start)}${patched}${output.slice(shape.end)}`

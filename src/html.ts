@@ -6,7 +6,8 @@ import { ART_ROLES, artDirectionFindings, type ArtDirection, type DesignFinding,
 import type { BrowserRuntime } from './browser.ts'
 import { designRuleFindings } from './design-rules.ts'
 import { describeIssues, PptError, throwIfAborted } from './errors.ts'
-import { discoverRegisteredFonts, FONT_REGISTRY } from './fonts.ts'
+import { listInstalledFontFamilies } from './font-files.ts'
+import { FONT_REGISTRY, fontKey, fontNameKeys, fontNameMatches, matchFontName, registeredFont } from './fonts.ts'
 import { validatePptOutline } from './outline.ts'
 import { isPathInside, resolveWorkspacePath, workspaceRelative } from './paths.ts'
 import type { SessionOwner } from './session-resources.ts'
@@ -55,6 +56,21 @@ function localReference(value: string): boolean {
 
 export const PPT_HTML_MAX_BYTES = 5 * 1024 * 1024
 
+export interface DeckHtmlValidation {
+  fonts: string[]
+  primaryFonts: string[]
+  unsupported: string[]
+  designFindings: DesignFinding[]
+  /** Approved registry families plus every installed family the validator accepts. */
+  allowedFonts: string[]
+  /** Families actually installed on this machine, including canonical registry names. */
+  installedFonts: string[]
+  /** Normalised keys of every installed face name (family, PostScript, alias) the primary-font check accepts. */
+  installedFontKeys: string[]
+  /** Normalised name key to canonical family key lookup covering the registry and installed inventory. */
+  fontFamilyIndex: ReadonlyMap<string, string>
+}
+
 export async function validateDeckHtmlSource(
   workspace: string,
   artifactRoot: string,
@@ -62,7 +78,8 @@ export async function validateDeckHtmlSource(
   outlineLength: number,
   designPlan?: ArtDirection,
   strictDesign = false,
-): Promise<{ fonts: string[]; primaryFonts: string[]; unsupported: string[]; designFindings: DesignFinding[] }> {
+  fontDirs?: readonly string[],
+): Promise<DeckHtmlValidation> {
   if (Buffer.byteLength(html) > PPT_HTML_MAX_BYTES) throw new PptError('PPT_RESOURCE_LIMIT', 'HTML source exceeds 5 MiB')
   // Loaded on demand: the DOM implementation is a large module graph and this is
   // the only consumer, so the plugin entry must not pull it during host startup.
@@ -74,7 +91,15 @@ export async function validateDeckHtmlSource(
   const document = domWindow.document as unknown as Document
   const issues: string[] = []
   const unsupported = new Set<string>()
-  const allowedFonts = new Set(FONT_REGISTRY.map(font => font.name))
+  // Registry families answer to their canonical names, aliases, and weight/style
+  // suffixes; every key maps back to one canonical family key so the HTML
+  // whitelist and the outline/design-plan comparisons share one normalisation.
+  const registryIndex = new Map<string, string>()
+  for (const font of FONT_REGISTRY) {
+    const canonical = fontKey(font.name)
+    for (const key of fontNameKeys(font.name, ...(font.aliases ?? []))) registryIndex.set(key, canonical)
+  }
+  const registryFontKeys = [...registryIndex.keys()]
   const usedFonts = new Set<string>()
   const primaryFonts = new Set<string>()
   const designFindings = designPlan === undefined ? [] : artDirectionFindings(designPlan)
@@ -103,10 +128,40 @@ export async function validateDeckHtmlSource(
   for (const match of css.matchAll(/font-family\s*:\s*([^;}{]+)/gimu)) {
     const families = match[1]!.split(',').map(value => value.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
     if (families[0] !== undefined) primaryFonts.add(families[0])
-    for (const family of families) {
-      usedFonts.add(family)
-      if (!allowedFonts.has(family)) issues.push(`unauthorized font: ${family}`)
+    for (const family of families) usedFonts.add(family)
+  }
+  // Installed families are allowed alongside the approved registry. The
+  // machine-wide inventory is only scanned when a declared family is outside the
+  // registry, or when the caller needs the installed set for the primary-font
+  // check; registry-only decks never pay for a host font scan.
+  const needsInventory = fontDirs !== undefined || [...usedFonts].some(family => !fontNameMatches(registryFontKeys, family))
+  const installed = needsInventory ? await listInstalledFontFamilies(fontDirs ?? []) : []
+  const installedKeys = fontNameKeys(...installed.flatMap(entry => [entry.family, entry.postscriptName]))
+  const fontFamilyIndex = new Map(registryIndex)
+  for (const entry of installed) {
+    const registeredKey = matchFontName(registryIndex.keys(), entry.family)
+      ?? (entry.postscriptName === null ? undefined : matchFontName(registryIndex.keys(), entry.postscriptName))
+    const canonical = registeredKey === undefined ? fontKey(entry.family) : registryIndex.get(registeredKey)!
+    for (const key of fontNameKeys(entry.family, entry.postscriptName)) {
+      if (!fontFamilyIndex.has(key)) fontFamilyIndex.set(key, canonical)
     }
+  }
+  const canonicalFamilyKey = (name: string): string => {
+    const key = matchFontName(fontFamilyIndex.keys(), name)
+    return key === undefined ? fontKey(name) : fontFamilyIndex.get(key)!
+  }
+  const installedNames = new Set<string>()
+  for (const entry of installed) {
+    installedNames.add(entry.family)
+    for (const name of [entry.family, entry.postscriptName]) {
+      if (name === null) continue
+      const registered = registeredFont(name)
+      if (registered !== undefined) installedNames.add(registered.name)
+    }
+  }
+  const allowedFontKeys = [...new Set([...registryFontKeys, ...installedKeys])]
+  for (const family of usedFonts) {
+    if (!fontNameMatches(allowedFontKeys, family)) issues.push(`unauthorized font: ${family}`)
   }
 
   const slides = [...document.querySelectorAll<HTMLElement>('.ppt-slide[data-page]')]
@@ -157,8 +212,9 @@ export async function validateDeckHtmlSource(
   })
   if (designPlan !== undefined) {
     const plannedFonts = new Set(Object.values(designPlan.typography).map(role => role.family))
+    const usedFamilyKeys = new Set([...usedFonts].map(canonicalFamilyKey))
     for (const family of plannedFonts) {
-      if (!usedFonts.has(family)) designFindings.push({ code: 'ART_FONT_ROLE_UNUSED', severity: 'warning', message: `planned font family ${family} is not declared in HTML CSS` })
+      if (!usedFamilyKeys.has(canonicalFamilyKey(family))) designFindings.push({ code: 'ART_FONT_ROLE_UNUSED', severity: 'warning', message: `planned font family ${family} is not declared in HTML CSS` })
     }
     if (strictDesign) {
       for (const finding of designFindings) if (finding.severity === 'warning') issues.push(`${finding.code}${finding.page === undefined ? '' : ` page ${finding.page}`}: ${finding.message}`)
@@ -182,7 +238,13 @@ export async function validateDeckHtmlSource(
   if (issues.length > 0) {
     throw new PptError('HTML_CREATE_VALIDATION_FAILED', `HTML static validation failed: ${describeIssues(issues)}`, { details: { issues } })
   }
-  return { fonts: [...usedFonts].sort(), primaryFonts: [...primaryFonts].sort(), unsupported: [...unsupported].sort(), designFindings }
+  return {
+    fonts: [...usedFonts].sort(), primaryFonts: [...primaryFonts].sort(), unsupported: [...unsupported].sort(), designFindings,
+    allowedFonts: [...new Set([...FONT_REGISTRY.map(font => font.name), ...installed.map(entry => entry.family)])].sort(),
+    installedFonts: [...installedNames].sort(),
+    installedFontKeys: [...new Set(installedKeys)].sort(),
+    fontFamilyIndex,
+  }
 }
 
 export async function createHtmlDeck(
@@ -217,14 +279,12 @@ export async function createHtmlDeck(
   // manual delete between every HTML edit. The PPTX side keeps its guard
   // because that artifact can be hand-edited after it is written.
   const output = join(artifactRoot, 'deck.html')
-  const validation = await validateDeckHtmlSource(workspace, artifactRoot, html, outline.length, designPlan, strictDesign)
+  const validation = await validateDeckHtmlSource(workspace, artifactRoot, html, outline.length, designPlan, strictDesign, fontDirs)
   if (fontDirs !== undefined) {
-    const discovered = await discoverRegisteredFonts(fontDirs)
-    const available = new Set(discovered.map(font => font.name))
-    const unavailable = validation.primaryFonts.filter(font => !available.has(font))
+    const unavailable = validation.primaryFonts.filter(font => !fontNameMatches(validation.installedFontKeys, font))
     if (unavailable.length > 0) {
-      throw new PptError('PPT_DEPENDENCY_MISSING', 'HTML declares a primary font that is not installed in the approved registry', {
-        details: { unavailable, available: [...available].sort(), scope: 'approved_registry' },
+      throw new PptError('PPT_DEPENDENCY_MISSING', 'HTML declares a primary font that is not installed on this machine', {
+        details: { unavailable, available: [...validation.installedFonts].sort(), scope: 'installed' },
       })
     }
   }
@@ -233,7 +293,8 @@ export async function createHtmlDeck(
   try {
     await atomicWriteText(temporary, html, { signal })
     const rendered = await browser.renderHtmlPreview(
-      owner, workspace, temporary, previewDirectory, outline.length, FONT_REGISTRY.map(font => font.name), signal,
+      owner, workspace, temporary, previewDirectory, outline.length,
+      [...new Set([...validation.allowedFonts, ...validation.fonts])], signal,
     )
     // The rendered measurements feed the Refactoring UI audit in every mode:
     // design laws apply to legacy decks too, only the Art Direction evidence is
@@ -258,7 +319,11 @@ export async function createHtmlDeck(
           const role = typographyRole(roleStyle.role)
           if (role === undefined) continue
           const expected = designPlan.typography[role]
-          if (roleStyle.fontFamily !== expected.family || roleStyle.fontWeight !== expected.weight) {
+          const declaredFamily = matchFontName(validation.fontFamilyIndex.keys(), roleStyle.fontFamily)
+          const expectedFamily = matchFontName(validation.fontFamilyIndex.keys(), expected.family)
+          const sameFamily = (declaredFamily === undefined ? fontKey(roleStyle.fontFamily) : validation.fontFamilyIndex.get(declaredFamily))
+            === (expectedFamily === undefined ? fontKey(expected.family) : validation.fontFamilyIndex.get(expectedFamily))
+          if (!sameFamily || roleStyle.fontWeight !== expected.weight) {
             validation.designFindings.push({
               code: 'ART_TYPOGRAPHY_ROLE_MISMATCH', severity: 'warning', page: page.page,
               message: `${roleStyle.role} uses ${roleStyle.fontFamily} ${roleStyle.fontWeight}, expected ${expected.family} ${expected.weight}`,

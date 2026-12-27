@@ -3,7 +3,7 @@ import { opendir, readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import * as fontkit from 'fontkit'
 import { PptError } from './errors.ts'
-import type { InstalledFontFace } from './font-files.ts'
+import { CJK_FIRST, CJK_LAST, type InstalledFontFace } from './font-files.ts'
 import { systemFontDirectories } from './platform.ts'
 
 export interface FontDescriptor {
@@ -95,7 +95,8 @@ interface FontCollectionLike {
   fonts?: FontFaceLike[]
 }
 
-function fontKey(value: string): string {
+/** Normalises a family or PostScript name for comparison: case, spaces, underscores, and hyphens are ignored. */
+export function fontKey(value: string): string {
   return value.toLocaleLowerCase().replace(/[\s_-]+/g, '')
 }
 
@@ -109,6 +110,58 @@ function registeredFace(value: string): FontDescriptor | undefined {
     if (/^(?:(?:extra|ultra|semi|demi)?(?:light|bold)|thin|regular|book|medium|heavy|black|italic|oblique|w\d+)+$/u.test(suffix)) return font
   }
   return undefined
+}
+
+/** Weight/style suffix that may follow a family name, e.g. the "Heavy" in "思源黑体 CN Heavy". */
+const FACE_SUFFIX = /^(?:(?:extra|ultra|semi|demi)?(?:light|bold)|thin|regular|book|medium|heavy|black|italic|oblique|w\d+)+$/u
+
+/**
+ * Normalised keys a family or face answers to: every raw name (family,
+ * PostScript name, registry alias) plus the canonical registry name it maps to.
+ */
+export function fontNameKeys(...names: ReadonlyArray<string | null | undefined>): string[] {
+  const keys = new Set<string>()
+  for (const name of names) {
+    if (name === null || name === undefined || name.length === 0) continue
+    keys.add(fontKey(name))
+    const registered = registeredFace(name)
+    if (registered !== undefined) keys.add(fontKey(registered.name))
+  }
+  return [...keys]
+}
+
+function faceNameMatchesKey(faceKey: string, requestedKey: string): boolean {
+  return faceKey === requestedKey
+    || (requestedKey.length > faceKey.length && requestedKey.startsWith(faceKey) && FACE_SUFFIX.test(requestedKey.slice(faceKey.length)))
+}
+
+/**
+ * Resolves a raw font name against a pool of accepted name keys. Exact matches
+ * win over a match that only adds a trailing weight/style suffix; `undefined`
+ * means nothing in the pool names it. This is the single matcher shared by
+ * outline resolution and the HTML font whitelist.
+ */
+export function matchFontName(keys: Iterable<string>, name: string): string | undefined {
+  const pool = [...keys]
+  const requestedKeys = fontNameKeys(name)
+  for (const requestedKey of requestedKeys) {
+    if (pool.includes(requestedKey)) return requestedKey
+  }
+  let best: { key: string; suffixLength: number } | undefined
+  for (const requestedKey of requestedKeys) {
+    for (const key of pool) {
+      if (requestedKey.length <= key.length || !requestedKey.startsWith(key)) continue
+      const tail = requestedKey.slice(key.length)
+      if (!FACE_SUFFIX.test(tail)) continue
+      if (best === undefined || tail.length < best.suffixLength) best = { key, suffixLength: tail.length }
+    }
+  }
+  return best?.key
+}
+
+/** True when any key in `keys` names `name` directly, by alias, or by weight/style suffix. */
+export function fontNameMatches(keys: Iterable<string>, name: string): boolean {
+  return matchFontName(keys, name) !== undefined
 }
 
 async function fontFiles(roots: readonly string[], maxFiles = 10_000): Promise<string[]> {
@@ -215,7 +268,11 @@ function supportedPlatform(platform: NodeJS.Platform): SupportedFontPlatform {
 }
 
 function containsCjk(text: string): boolean {
-  return /[\u3400-\u9FFF\uF900-\uFAFF]/u.test(text)
+  for (const character of text) {
+    const point = character.codePointAt(0)!
+    if ((point >= CJK_FIRST && point <= CJK_LAST) || (point >= 0xf900 && point <= 0xfaff)) return true
+  }
+  return false
 }
 
 function semanticRole(font: FontDescriptor, text: string): FontRole {
@@ -233,18 +290,24 @@ function semanticRole(font: FontDescriptor, text: string): FontRole {
  * from the face flags: a code point enters the set only when the face claims the
  * script covering it, which keeps `supportsText` meaningful without re-reading
  * every glyph table of every installed font. Pass `wanted` to restrict the
- * conversion to the families a deck actually names.
+ * conversion to the families a deck actually names; the wanted names are raw
+ * family names as authored, so both sides go through `fontKey` before they are
+ * compared (the family, PostScript name, and registered alias of each face).
  */
 export function installedFontsAsDiscovered(
   faces: readonly InstalledFontFace[],
   wanted?: ReadonlySet<string>,
 ): DiscoveredFont[] {
+  const wantedNames = wanted === undefined ? undefined : [...wanted]
   const discovered: DiscoveredFont[] = []
   for (const face of faces) {
-    if (wanted !== undefined && !wanted.has(fontKey(face.family))) continue
+    if (wantedNames !== undefined) {
+      const faceKeys = fontNameKeys(face.family, face.postscriptName)
+      if (!wantedNames.some(name => fontNameMatches(faceKeys, name))) continue
+    }
     const codePoints = new Set<number>()
     if (face.supportsLatin) for (let point = 0x20; point <= 0x7e; point += 1) codePoints.add(point)
-    if (face.supportsCjk) for (let point = 0x4e00; point <= 0x9fa5; point += 1) codePoints.add(point)
+    if (face.supportsCjk) for (let point = CJK_FIRST; point <= CJK_LAST; point += 1) codePoints.add(point)
     discovered.push({
       name: face.family,
       file: face.file,
@@ -291,6 +354,82 @@ export interface ResolvedFont {
   warning?: string
 }
 
+const WEIGHT_LABELS: ReadonlyArray<readonly [string, number]> = [
+  ['extralight', 200], ['ultralight', 200], ['semibold', 600], ['demibold', 600],
+  ['extrabold', 800], ['ultrabold', 800], ['hairline', 100], ['regular', 400],
+  ['normal', 400], ['medium', 500], ['roman', 400], ['black', 900], ['heavy', 900],
+  ['light', 300], ['book', 400], ['thin', 100], ['bold', 700],
+]
+
+/**
+ * Approximates the OS/2 weight of a subfamily label such as "SemiBold Italic" so
+ * faces of one installed family can be ranked without re-reading their files.
+ * Unknown labels are treated as Regular, matching the font-file default.
+ */
+function subfamilyWeight(weight: string): { weight: number; italic: boolean } {
+  const compact = weight.toLocaleLowerCase().replace(/[\s_-]+/gu, '')
+  const italic = /italic|oblique/u.test(compact)
+  const upright = compact.replace(/italic|oblique/gu, '')
+  const found = WEIGHT_LABELS.find(([label]) => upright.includes(label))
+  const numeric = /w(\d{3})/u.exec(upright)?.[1]
+  return { weight: found?.[1] ?? (numeric === undefined ? 400 : Number(numeric)), italic }
+}
+
+interface DiscoveredNameMatch {
+  font: DiscoveredFont
+  /** Empty for a direct family match; otherwise the weight/style suffix the request appended. */
+  suffix: string
+}
+
+/**
+ * Picks the face that covers the text and sits closest to the requested weight.
+ * A plain family request prefers Regular (400); a request such as "Acme Heavy"
+ * prefers the Heavy face. Italic mismatches lose to upright faces.
+ */
+function selectDiscoveredFont(matches: readonly DiscoveredNameMatch[], text: string): DiscoveredFont | undefined {
+  const wanted = (suffix: string): { weight: number; italic: boolean } =>
+    suffix === '' ? { weight: 400, italic: false } : subfamilyWeight(suffix)
+  const distance = (font: DiscoveredFont, target: { weight: number; italic: boolean }): number => {
+    const parsed = subfamilyWeight(font.weight)
+    return Math.abs(parsed.weight - target.weight) + (parsed.italic === target.italic ? 0 : 500)
+  }
+  return [...matches]
+    .filter(match => supportsText(match.font, text))
+    .sort((a, b) => distance(a.font, wanted(a.suffix)) - distance(b.font, wanted(b.suffix))
+      || (a.suffix === '' ? 0 : 1) - (b.suffix === '' ? 0 : 1)
+      || subfamilyWeight(a.font.weight).weight - subfamilyWeight(b.font.weight).weight
+      || a.font.weight.localeCompare(b.font.weight)
+      || a.font.file.localeCompare(b.font.file))[0]?.font
+}
+
+/** Normalised names a discovered face answers to, including its registered alias. */
+function discoveredFontKeys(font: DiscoveredFont): string[] {
+  return fontNameKeys(font.name, font.familyName, font.postscriptName)
+}
+
+function discoveredFontsNamed(discovered: readonly DiscoveredFont[], name: string): DiscoveredNameMatch[] {
+  const requestedKeys = new Set(fontNameKeys(name))
+  const exact: DiscoveredNameMatch[] = []
+  const suffixed: DiscoveredNameMatch[] = []
+  for (const font of discovered) {
+    const fontKeys = discoveredFontKeys(font)
+    if ([...requestedKeys].some(key => fontKeys.includes(key))) {
+      exact.push({ font, suffix: '' })
+      continue
+    }
+    let suffix: string | undefined
+    for (const key of requestedKeys) {
+      for (const fontName of fontKeys) {
+        if (key.length <= fontName.length || !key.startsWith(fontName)) continue
+        const tail = key.slice(fontName.length)
+        if (FACE_SUFFIX.test(tail) && (suffix === undefined || tail.length < suffix.length)) suffix = tail
+      }
+    }
+    if (suffix !== undefined) suffixed.push({ font, suffix })
+  }
+  return exact.length > 0 ? exact : suffixed
+}
+
 /**
  * A font name this build does not know about — for example a deck authored
  * against a newer registry than the one the running host has loaded — must not
@@ -303,10 +442,17 @@ function resolveUnregisteredFont(
   discovered: readonly DiscoveredFont[],
   platform: NodeJS.Platform,
 ): ResolvedFont {
+  // A deck may name any family installed on this machine. When the inventory
+  // already holds the requested family, use it directly instead of treating the
+  // name as a stale registry entry and replacing it with a fallback.
+  const installed = selectDiscoveredFont(discoveredFontsNamed(discovered, name), text)
+  if (installed !== undefined) {
+    return { requested: name, resolved: installed, fallback: false }
+  }
   const supported = supportedPlatform(platform)
   for (const candidate of FONT_REGISTRY) {
     if (!candidate.platforms.includes(supported)) continue
-    const font = discovered.find(item => item.name === candidate.name && supportsText(item, text))
+    const font = selectDiscoveredFont(discoveredFontsNamed(discovered, candidate.name), text)
     if (font !== undefined) {
       return {
         requested: name,
@@ -331,7 +477,7 @@ export function resolveRegisteredFont(
   if (requested === undefined) return resolveUnregisteredFont(name, text, discovered, platform)
   const candidates = fontFallbackCandidates(requested.name, text, platform)
   for (const candidate of candidates) {
-    const font = discovered.find(item => item.name === candidate && supportsText(item, text))
+    const font = selectDiscoveredFont(discoveredFontsNamed(discovered, candidate), text)
     if (font !== undefined) {
       return {
         requested: name,

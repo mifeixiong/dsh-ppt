@@ -203,4 +203,4 @@ export interface OutlineFontResolutionOptions {
     platform?: NodeJS.Platform;
 }
 export declare function validatePptOutline(value: unknown): PptOutline;
-export declare function writePptOutline(workspace: string, artifactTitle: string, value: unknown, outputRoot?: string, signal?: AbortSignal, artDirection?: unknown, fontResolution?: OutlineFontResolutionOptions, themeId?: string): Promise<OutlineWriteResult>;
+export declare function writePptOutline(workspace: string, artifactTitle: string | undefined, value: unknown, outputRoot?: string, signal?: AbortSignal, artDirection?: unknown, fontResolution?: OutlineFontResolutionOptions, themeId?: string, artifactDir?: string): Promise<OutlineWriteResult>;

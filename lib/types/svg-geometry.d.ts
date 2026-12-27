@@ -87,16 +87,24 @@ export interface PathListOptions {
  * rescale the geometry.
  */
 export declare function pathListXml(subpaths: readonly SubPath[], box: Box, options: PathListOptions): string;
+export interface DashSegment {
+    /**
+     * Dash length in DrawingML units: 1/1000 of a percent of the stroke width
+     * (`100000` is one line width, the unit `a:ds/@d` expects).
+     */
+    d: number;
+    /** Gap length in the same units (`a:ds/@sp`). */
+    sp: number;
+}
 export interface DashSpec {
-    preset?: 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDot' | 'sysDash';
-    custom?: {
-        d: number;
-        sp: number;
-    };
+    preset?: 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDot' | 'sysDash' | 'sysDashDot' | 'sysDashDotDot';
+    /** One or more dash/gap pairs, emitted as `<a:ds>` children of `<a:custDash>`. */
+    custom?: readonly DashSegment[];
 }
 /**
- * Map `stroke-dasharray` to a DrawingML preset when the pattern is one of the
- * named families, otherwise to a single custom dash/gap pair expressed in
- * percent of line width (DrawingML has no multi-length dash pattern).
+ * Map `stroke-dasharray` to a DrawingML preset when the pattern is exactly one
+ * of the named rhythms at this stroke width, otherwise to one `<a:ds>` pair per
+ * dash/gap pair expressed in 1/1000 of a percent of the line width. Malformed
+ * values throw instead of silently degrading to a solid line.
  */
 export declare function dashFromArray(value: string, strokeWidthPx: number): DashSpec | undefined;

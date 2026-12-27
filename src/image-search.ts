@@ -127,6 +127,11 @@ type UrlValidator = (input: string) => Promise<URL>
 const OPENVERSE_ENDPOINT = 'https://api.openverse.org/v1/images/'
 const COMMONS_ENDPOINT = 'https://commons.wikimedia.org/w/api.php'
 const MAX_PROVIDER_BYTES = 2 * 1024 * 1024
+/** Upper bound on cached search answers; expired and oldest entries are evicted first. */
+export const IMAGE_SEARCH_CACHE_LIMIT = 100
+const IMAGE_SEARCH_CACHE_TTL_MS = 10 * 60_000
+/** Hard deadline for downloading one selected image, body included. */
+export const IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000
 const ADULT_PATTERN = /(?:\bporn\b|\bnsfw\b|\bsexually explicit\b|\bnude\b|色情|成人内容|裸体)/iu
 
 function text(value: unknown, max = 500): string | undefined {
@@ -242,17 +247,27 @@ export class ImageSearchRuntime {
     if (ADULT_PATTERN.test(query)) throw new PptError('IMAGE_SEARCH_FAILED', 'adult-content queries are blocked')
     const key = JSON.stringify([query.toLocaleLowerCase(), count, orientation])
     const cached = this.cache.get(key)
-    if (cached !== undefined && cached.expires > Date.now()) return { ...structuredClone(cached.result), cache_hit: true }
+    if (cached !== undefined) {
+      if (cached.expires > Date.now()) return { ...structuredClone(cached.result), cache_hit: true }
+      this.cache.delete(key)
+    }
 
     const providersUsed: ImageProvider[] = []
     const warnings: string[] = []
     const failures: Array<{ provider: string; kind: string }> = []
     const candidates: ImageCandidate[] = []
+    const seen = new Set<string>()
     for (const backend of this.backends) {
-      if (candidates.length >= count) break
+      // Judge sufficiency on unique image URLs: duplicates from the primary provider
+      // must not stop the fallback from filling the requested count.
+      if (seen.size >= count) break
       providersUsed.push(backend.name)
       try {
-        candidates.push(...await backend.search(query, Math.min(40, count * 3), orientation, signal))
+        for (const item of await backend.search(query, Math.min(40, count * 3), orientation, signal)) {
+          if (seen.has(item.image_url)) continue
+          seen.add(item.image_url)
+          candidates.push(item)
+        }
       } catch (error) {
         if (signal?.aborted) throwIfAborted(signal)
         const kind = upstreamCategory(error)
@@ -260,8 +275,7 @@ export class ImageSearchRuntime {
         warnings.push(`${backend.name}:${kind}`)
       }
     }
-    const seen = new Set<string>()
-    const results = candidates.filter(item => !seen.has(item.image_url) && seen.add(item.image_url)).slice(0, count)
+    const results = candidates.slice(0, count)
     if (results.length === 0) {
       const unreachable = providersUsed.length > 0 && failures.length >= providersUsed.length
       warnings.push(unreachable ? DEGRADED_UNAVAILABLE : DEGRADED_EMPTY)
@@ -278,8 +292,22 @@ export class ImageSearchRuntime {
     if (failures.length > 0) warnings.push(DEGRADED_PARTIAL)
     if (results.length < count) warnings.push(`insufficient_results:${results.length}/${count}`)
     const stored = { query, count, orientation, providers_used: providersUsed, warnings, results }
-    this.cache.set(key, { expires: Date.now() + 10 * 60_000, result: structuredClone(stored) })
+    this.storeCache(key, stored)
     return { ...stored, cache_hit: false }
+  }
+
+  private storeCache(key: string, result: Omit<ImageSearchResult, 'cache_hit'>): void {
+    const now = Date.now()
+    for (const [entryKey, entry] of this.cache) {
+      if (entry.expires <= now) this.cache.delete(entryKey)
+    }
+    this.cache.delete(key)
+    while (this.cache.size >= IMAGE_SEARCH_CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value
+      if (oldest === undefined) break
+      this.cache.delete(oldest)
+    }
+    this.cache.set(key, { expires: now + IMAGE_SEARCH_CACHE_TTL_MS, result: structuredClone(result) })
   }
 
   private async request(url: URL, signal?: AbortSignal): Promise<unknown> {
@@ -361,12 +389,29 @@ export interface FrozenImageAsset {
   manifest: SourceAssetRecord
 }
 
+/** Reject with the signal's reason as soon as it aborts, even if the wrapped promise ignores it. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined)
+    return Promise.reject(signal.reason ?? new DOMException('aborted', 'AbortError'))
+  }
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(signal.reason ?? new DOMException('aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolvePromise(value) },
+      error => { signal.removeEventListener('abort', onAbort); rejectPromise(error) },
+    )
+  })
+}
+
 export async function freezeImageAsset(
   workspace: string,
   artifactRoot: string,
   candidate: ImageCandidate,
   fetcher: FetchLike = fetch,
   signal?: AbortSignal,
+  timeoutMs: number = IMAGE_DOWNLOAD_TIMEOUT_MS,
 ): Promise<FrozenImageAsset> {
   throwIfAborted(signal)
   const root = await resolveWorkspacePath(workspace, artifactRoot, { mustExist: true, kind: 'directory' })
@@ -375,9 +420,28 @@ export async function freezeImageAsset(
     validatePublicHttpUrl(candidate.image_url),
     validatePublicHttpUrl(candidate.source_page),
   ])
-  const response = await fetcher(url, { signal, redirect: 'error' })
+  // The deadline covers both the request and the body stream; a provider that stalls
+  // mid-download must not hang the tool call forever.
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+  let response: Response
+  try {
+    response = await abortable(fetcher(url, { signal: combined, redirect: 'error' }), combined)
+  } catch (error) {
+    if (signal?.aborted) throwIfAborted(signal)
+    if (timeout.aborted) throw new PptError('IMAGE_ASSET_INVALID', `image download timed out after ${timeoutMs} ms`, { cause: error })
+    throw error
+  }
   if (!response.ok) throw new PptError('IMAGE_ASSET_INVALID', `image download failed with HTTP ${response.status}`)
-  const buffer = await readBoundedBytes(response, DEFAULT_LIMITS.maxImageBytes)
+  let buffer: Uint8Array
+  try {
+    buffer = await abortable(readBoundedBytes(response, DEFAULT_LIMITS.maxImageBytes), combined)
+  } catch (error) {
+    void response.body?.cancel().catch(() => undefined)
+    if (signal?.aborted) throwIfAborted(signal)
+    if (timeout.aborted) throw new PptError('IMAGE_ASSET_INVALID', `image download timed out after ${timeoutMs} ms`, { cause: error })
+    throw error
+  }
   const metadata = await sharp(buffer, { limitInputPixels: DEFAULT_LIMITS.maxImagePixels }).metadata().catch(error => {
     throw new PptError('IMAGE_ASSET_INVALID', 'downloaded file is not a supported image', { cause: error })
   })

@@ -31,6 +31,8 @@ export interface SvgTextStyle {
     italic: boolean;
     /** `RRGGBB` */
     color: string;
+    /** Paint alpha 0..1, emitted as DrawingML `a:alpha` instead of being flattened. */
+    alpha: number;
     letterSpacingPx: number;
     lineHeightPx: number;
     anchor: 'start' | 'middle' | 'end';
@@ -42,6 +44,8 @@ export interface SvgTextRun {
     fontWeight: number;
     italic: boolean;
     color: string;
+    /** Paint alpha 0..1, emitted as DrawingML `a:alpha` instead of being flattened. */
+    alpha: number;
 }
 export interface SvgTextLine {
     /** SVG baseline position, in canvas px. */

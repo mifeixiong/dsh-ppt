@@ -657,51 +657,68 @@ export class BrowserRuntime {
       if (current.workspace !== workspace) throw new PptError('BROWSER_URL_BLOCKED', 'browser workspace cannot change within a session')
       return current
     }
+    const hadSession = this.resources.state(owner) !== undefined
     this.resources.open(owner, workspace)
-    const browser = await this.launch(signal)
-    const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1280, height: 720 } })
-    await context.addInitScript(() => {
-      const target = window as unknown as { __dshPptMutationVersion?: number }
-      target.__dshPptMutationVersion = 0
-      new MutationObserver((records) => {
-        if (records.some(record => record.type !== 'attributes' || record.attributeName !== 'data-dsh-ppt-ref')) {
-          target.__dshPptMutationVersion = (target.__dshPptMutationVersion ?? 0) + 1
+    let context: BrowserContext | undefined
+    try {
+      const browser = await this.launch(signal)
+      const created = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1280, height: 720 } })
+      context = created
+      await created.addInitScript(() => {
+        const target = window as unknown as { __dshPptMutationVersion?: number }
+        target.__dshPptMutationVersion = 0
+        new MutationObserver((records) => {
+          if (records.some(record => record.type !== 'attributes' || record.attributeName !== 'data-dsh-ppt-ref')) {
+            target.__dshPptMutationVersion = (target.__dshPptMutationVersion ?? 0) + 1
+          }
+        })
+          .observe(document, { childList: true, subtree: true, attributes: true, characterData: true })
+      })
+      await created.route('**/*', async (route) => {
+        const requestUrl = new URL(route.request().url())
+        try {
+          if (requestUrl.protocol === 'file:') {
+            const path = fileURLToPath(requestUrl)
+            const outputRoot = await resolveWorkspacePath(workspace, this.outputRoot)
+            if (!isPathInside(outputRoot, path)) throw new PptError('BROWSER_URL_BLOCKED', 'local browser path is outside plugin output')
+          } else {
+            await validatePublicHttpUrl(requestUrl.href)
+          }
+          await route.continue()
+        } catch {
+          await route.abort('blockedbyclient')
         }
       })
-        .observe(document, { childList: true, subtree: true, attributes: true, characterData: true })
-    })
-    await context.route('**/*', async (route) => {
-      const requestUrl = new URL(route.request().url())
-      try {
-        if (requestUrl.protocol === 'file:') {
-          const path = fileURLToPath(requestUrl)
-          const outputRoot = await resolveWorkspacePath(workspace, this.outputRoot)
-          if (!isPathInside(outputRoot, path)) throw new PptError('BROWSER_URL_BLOCKED', 'local browser path is outside plugin output')
-        } else {
-          await validatePublicHttpUrl(requestUrl.href)
-        }
-        await route.continue()
-      } catch {
-        await route.abort('blockedbyclient')
+      // Playwright request routing does not cover WebSockets. Block every WebSocket
+      // before any page exists so a visited page cannot reach internal services through
+      // ws:// or wss:// while the browser is meant to render static local HTML.
+      await created.routeWebSocket(() => true, (websocket) => {
+        void websocket.close({ code: 1008, reason: 'WebSocket connections are blocked in the isolated PPT browser' })
+      })
+      const page = await created.newPage()
+      page.on('dialog', dialog => { void dialog.dismiss() })
+      page.on('download', download => { void download.cancel() })
+      page.on('popup', popup => { void popup.close() })
+      const state: BrowserState = {
+        owner: { ...owner }, workspace, context: created, page, version: 0, observedMutation: 0,
+        refs: new Map(), refSequence: 1, scrollCount: 0,
       }
-    })
-    const page = await context.newPage()
-    page.on('dialog', dialog => { void dialog.dismiss() })
-    page.on('download', download => { void download.cancel() })
-    page.on('popup', popup => { void popup.close() })
-    const state: BrowserState = {
-      owner: { ...owner }, workspace, context, page, version: 0, observedMutation: 0,
-      refs: new Map(), refSequence: 1, scrollCount: 0,
+      this.states.set(keyOf(owner), state)
+      this.resources.track(owner, {
+        label: 'browser-context',
+        dispose: async () => {
+          this.states.delete(keyOf(owner))
+          await created.close().catch(() => undefined)
+        },
+      })
+      return state
+    } catch (error) {
+      // Roll back a half-created context and the session opened for this attempt so a
+      // failed launch does not leak an orphaned browser context or an empty session.
+      await context?.close().catch(() => undefined)
+      if (!hadSession) await this.resources.release(owner).catch(() => undefined)
+      throw error
     }
-    this.states.set(keyOf(owner), state)
-    this.resources.track(owner, {
-      label: 'browser-context',
-      dispose: async () => {
-        this.states.delete(keyOf(owner))
-        await context.close().catch(() => undefined)
-      },
-    })
-    return state
   }
 
   private requireExisting(owner: SessionOwner): BrowserState {

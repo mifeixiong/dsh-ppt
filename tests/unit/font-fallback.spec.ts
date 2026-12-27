@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { resolveRegisteredFont, type DiscoveredFont } from '../../src/fonts.ts'
+import { installedFontsAsDiscovered, resolveRegisteredFont, type DiscoveredFont } from '../../src/fonts.ts'
+import type { InstalledFontFace } from '../../src/font-files.ts'
 import { validateArtDirection } from '../../src/art-direction.ts'
 import { validatePptOutline } from '../../src/outline.ts'
 import { MINIMAL_ART_DIRECTION } from '../fixtures/minimal-art-direction.ts'
@@ -12,6 +13,15 @@ function discovered(name: string, characters: string): DiscoveredFont {
     weight: 'Regular', glyphCount: codePoints.size,
     supportsLatin: [...'AaZz09'].every(character => codePoints.has(character.codePointAt(0)!)),
     supportsCjk: [...'中文'].every(character => codePoints.has(character.codePointAt(0)!)), codePoints,
+  }
+}
+
+function installedFace(overrides: Partial<InstalledFontFace> & { family: string }): InstalledFontFace {
+  return {
+    subfamily: 'Regular', postscriptName: null, fullName: overrides.family, file: `/installed/${overrides.family}.ttf`,
+    faceIndex: 0, format: 'truetype', weightClass: 400, isFixedPitch: false, fsType: 0, embeddable: true,
+    panose: null, pitchFamily: 2, charset: 0, glyphCount: 0, supportsLatin: true, supportsCjk: false,
+    sha256: 'b'.repeat(64), ...overrides,
   }
 }
 
@@ -34,6 +44,36 @@ describe('degrading when the registry is newer than the running build', () => {
   it('still fails loudly when no installed font covers the requested text', () => {
     expect(() => resolveRegisteredFont('Ghost Family', '中文', [], 'win32'))
       .toThrow(/no installed approved font covers the requested text/u)
+  })
+
+  it('uses an installed unregistered family directly instead of a registry fallback', () => {
+    const discoveredFaces = installedFontsAsDiscovered([
+      installedFace({ family: 'Acme Han', subfamily: 'Regular', supportsCjk: true }),
+    ])
+    const result = resolveRegisteredFont('Acme Han', '中文', discoveredFaces, 'win32')
+    expect(result).toMatchObject({ requested: 'Acme Han', fallback: false, resolved: { name: 'Acme Han', weight: 'Regular' } })
+    expect(result.warning).toBeUndefined()
+  })
+
+  it('resolves a weight-suffixed unregistered family to its installed heavy face', () => {
+    const discoveredFaces = installedFontsAsDiscovered([
+      installedFace({ family: '思源黑体 CN', subfamily: 'Regular', supportsCjk: true }),
+      installedFace({ family: '思源黑体 CN', subfamily: 'Heavy', weightClass: 900, supportsCjk: true }),
+    ])
+    const result = resolveRegisteredFont('思源黑体 CN Heavy', '中文', discoveredFaces, 'win32')
+    expect(result).toMatchObject({ requested: '思源黑体 CN Heavy', fallback: false, resolved: { name: '思源黑体 CN', weight: 'Heavy' } })
+    expect(result.warning).toBeUndefined()
+  })
+
+  it('resolves an installed face by its PostScript name', () => {
+    const discoveredFaces = installedFontsAsDiscovered([
+      installedFace({ family: '思源黑体 CN', postscriptName: 'SourceHanSansCN-Heavy', subfamily: 'Heavy', weightClass: 900, supportsCjk: true }),
+    ])
+    const result = resolveRegisteredFont('SourceHanSansCN-Heavy', '中文', discoveredFaces, 'win32')
+    expect(result).toMatchObject({
+      requested: 'SourceHanSansCN-Heavy', fallback: false, resolved: { name: '思源黑体 CN', weight: 'Heavy' },
+    })
+    expect(result.warning).toBeUndefined()
   })
 
   it('accepts an art direction authored against a newer registry', () => {

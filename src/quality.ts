@@ -7,7 +7,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { atomicWriteJson } from './atomic.ts'
-import { artDirectionFindings, artDirectionReviewChecklist, type DesignFinding, validateArtDirection } from './art-direction.ts'
+import { artDirectionFindings, artDirectionReviewChecklist, type ArtDirection, type DesignFinding, validateArtDirection } from './art-direction.ts'
 import { DESIGN_REVIEW_PROBES } from './design-rules.ts'
 import { PptError, throwIfAborted } from './errors.ts'
 import { DEFAULT_LIMITS, boundedInteger } from './limits.ts'
@@ -75,10 +75,17 @@ export interface VisualReviewDocument {
   completed_at?: string
 }
 
-const visualReviewSchema = z.object({
+/**
+ * The generated checklist holds four base checks, three design probes, and up to 31
+ * art-direction items (summary, per-page items, and a truncation note). The schema
+ * limit leaves headroom for a full 60-slide deck instead of silently clipping items.
+ */
+export const VISUAL_REVIEW_CHECKLIST_LIMIT = 120
+
+export const visualReviewSchema = z.object({
   version: z.literal(1),
   status: z.enum(['not_performed', 'passed', 'failed', 'not_available']),
-  checklist: z.array(z.string().min(1).max(500)).max(30),
+  checklist: z.array(z.string().min(1).max(500)).max(VISUAL_REVIEW_CHECKLIST_LIMIT),
   reviewed_assets: z.array(z.string().min(1).max(500)).max(200),
   findings: z.array(z.object({
     page: z.number().int().positive().optional(),
@@ -87,6 +94,31 @@ const visualReviewSchema = z.object({
   }).strict()).max(500),
   completed_at: z.iso.datetime({ offset: true }).optional(),
 }).strict()
+
+const REVIEW_BASE_CHECKS: readonly string[] = [
+  'Inspect every contact sheet for consistency and blank, black, duplicated, or missing pages.',
+  'Inspect cover, agenda, data/chart, comparison, ending, and every machine-flagged page at full resolution.',
+  'Check text clipping, overlap, hierarchy, alignment, contrast, image quality, stretched images, and font substitution.',
+  'Record reviewed asset paths and page-specific findings; do not edit report.json directly.',
+]
+
+/**
+ * Build the model-review checklist. `artDirectionReviewChecklist` caps its own output,
+ * so when a plan has more pages than the returned items cover, append an explicit note
+ * telling the reviewer how many items were omitted rather than truncating silently.
+ */
+export function buildReviewChecklist(designPlan: ArtDirection | undefined): string[] {
+  const base = [...REVIEW_BASE_CHECKS, ...DESIGN_REVIEW_PROBES]
+  if (designPlan === undefined) {
+    return [...base, 'This deck has no design-plan.json; record that Art Direction fidelity could not be verified.']
+  }
+  const items = artDirectionReviewChecklist(designPlan)
+  const expected = designPlan.slides.length + 2
+  const omitted = Math.max(0, expected - items.length)
+  return omitted === 0
+    ? [...base, ...items]
+    : [...base, ...items, `Review checklist truncated: ${omitted} art-direction item(s) were omitted; inspect the remaining pages against the art direction and record findings.`]
+}
 
 export function computeOverallStatus(report: Pick<PptQualityReport,
   'structural_status' | 'render_status' | 'automatic_visual_status' | 'model_visual_status'
@@ -446,18 +478,7 @@ export class QualityRuntime {
 
     const review: VisualReviewDocument = {
       version: 1, status: modelReviewAvailable ? 'not_performed' : 'not_available',
-      // The schema caps the checklist at 30 items: four base checks, the three
-      // design-law probes, then at most 23 art-direction items (summary + per
-      // page), so the probes stay in the list even on a full deck instead of
-      // being truncated out.
-      checklist: [
-        'Inspect every contact sheet for consistency and blank, black, duplicated, or missing pages.',
-        'Inspect cover, agenda, data/chart, comparison, ending, and every machine-flagged page at full resolution.',
-        'Check text clipping, overlap, hierarchy, alignment, contrast, image quality, stretched images, and font substitution.',
-        'Record reviewed asset paths and page-specific findings; do not edit report.json directly.',
-        ...DESIGN_REVIEW_PROBES,
-        ...(designPlan === undefined ? ['This deck has no design-plan.json; record that Art Direction fidelity could not be verified.'] : artDirectionReviewChecklist(designPlan).slice(0, 23)),
-      ],
+      checklist: buildReviewChecklist(designPlan),
       reviewed_assets: [], findings: [],
     }
 

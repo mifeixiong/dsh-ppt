@@ -11,6 +11,7 @@
  *   ppt/slides/slideN.xml            replaced
  *   ppt/slides/_rels/slideN.xml.rels replaced (media targets re-pointed)
  *   ppt/notesSlides/notesSlideN.xml  replaced
+ *   ppt/notesSlides/_rels/notesSlideN.xml.rels replaced (media targets re-pointed too)
  *   ppt/media/*                      added when new, reused by content hash,
  *                                    pruned when nothing references them
  *
@@ -24,14 +25,17 @@
  * reason — a package whose notes layout differs is not the same template.
  */
 import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
 import { strFromU8, strToU8 } from 'fflate'
 import { PptError } from './errors.ts'
 import { readEntryBytes, readZipDirectory, rewriteZip, type ZipDirectory } from './zip.ts'
 
 const SLIDE_PART = /^ppt\/slides\/slide(\d+)\.xml$/u
 const MEDIA_PART = /^ppt\/media\/([^/]+)$/u
-const MEDIA_TARGET = /((?:\.\.\/)+media\/)([^"']+)/gu
 const MEDIA_NAME = /^ppt\/media\/image(\d+)\.[a-z0-9]+$/iu
+const RELATIONSHIP = /<Relationship\b[^>]*>/gu
+const TARGET_ATTRIBUTE = /\bTarget="([^"]*)"/u
+const EXTERNAL_MODE = /\bTargetMode="External"/iu
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpg', jpeg: 'image/jpeg', gif: 'image/gif',
@@ -84,6 +88,52 @@ function withDefaultExtension(xml: string, extensions: readonly string[]): strin
   if (missing.length === 0) return xml
   const added = missing.map(extension => `<Default Extension="${extension}" ContentType="${MIME_BY_EXTENSION[extension]}"/>`).join('')
   return xml.replace('</Types>', `${added}</Types>`)
+}
+
+/** Directory of the part a `.rels` file describes: `ppt/slides/_rels/x.rels` → `ppt/slides`. */
+function relsSourceDirectory(relsName: string): string {
+  const marker = '/_rels/'
+  const index = relsName.lastIndexOf(marker)
+  return index < 0 ? '' : relsName.slice(0, index)
+}
+
+/** Package part a relationship Target points at; undefined for external or empty targets. */
+function relationshipTargetPart(relsName: string, target: string): string | undefined {
+  if (target === '' || target.startsWith('#') || /^[a-z][a-z0-9+.-]*:/iu.test(target)) return undefined
+  if (target.startsWith('/')) return target.slice(1)
+  const directory = relsSourceDirectory(relsName)
+  return posix.normalize(directory === '' ? target : posix.join(directory, target))
+}
+
+/** Relative media target from the directory owning `relsName`, e.g. `../media/image3.png`. */
+function relativeMediaTarget(relsName: string, fileName: string): string {
+  const directory = relsSourceDirectory(relsName)
+  const from = directory === '' ? [] : directory.split('/')
+  const to = ['ppt', 'media']
+  let common = 0
+  while (common < from.length && common < to.length && from[common] === to[common]) common += 1
+  return `${'../'.repeat(from.length - common)}${to.slice(common).join('/')}/${fileName}`
+}
+
+/**
+ * Re-point every media relationship in one `.rels` part through `remap`.
+ * Both `../media/x.png` and package-absolute `/ppt/media/x.png` targets resolve
+ * to the same part; a rewritten target keeps the spelling the author used.
+ */
+function rewriteMediaRelationships(relsName: string, xml: string, remap: (fileName: string) => string): string {
+  return xml.replace(RELATIONSHIP, tag => {
+    if (EXTERNAL_MODE.test(tag)) return tag
+    const target = TARGET_ATTRIBUTE.exec(tag)?.[1]
+    if (target === undefined) return tag
+    const part = relationshipTargetPart(relsName, target)
+    const media = part === undefined ? null : MEDIA_PART.exec(part)
+    if (media === null) return tag
+    const fileName = media[1]!
+    const replacement = remap(fileName)
+    if (replacement === fileName) return tag
+    const nextTarget = target.startsWith('/') ? `/ppt/media/${replacement}` : relativeMediaTarget(relsName, replacement)
+    return tag.replace(TARGET_ATTRIBUTE, `Target="${nextTarget}"`)
+  })
 }
 
 /**
@@ -140,6 +190,37 @@ export function splicePptxPages(target: Uint8Array, reference: Uint8Array, pages
   const addedExtensions = new Set<string>()
   let mediaReused = 0
 
+  // Point one reference media part at its counterpart in the target package:
+  // reuse the existing part when the bytes match, otherwise copy it under the
+  // next free media name.
+  const remapMediaTarget = (fileName: string): string => {
+    const entry = referenceEntries.get(`ppt/media/${fileName}`)
+    if (entry === undefined) {
+      throw new PptError('PPT_UPDATE_PATCH_UNAVAILABLE', `the rebuilt deck references a media part it does not ship: ${fileName}`)
+    }
+    const bytes = readEntryBytes(entry, reference)
+    const hash = digest(bytes)
+    const existing = mediaByHash.get(hash)
+    if (existing !== undefined) {
+      mediaReused += 1
+      return existing
+    }
+    const extension = (/\.[a-z0-9]+$/iu.exec(fileName)?.[0] ?? '.png').slice(1).toLowerCase()
+    const added = `image${nextMedia}.${extension}`
+    nextMedia += 1
+    additions.set(`ppt/media/${added}`, bytes)
+    mediaAdded.push(added)
+    addedExtensions.add(extension)
+    mediaByHash.set(hash, added)
+    return added
+  }
+  // Replacements swap existing entries; additions append parts the target did
+  // not carry at all (a notes relationship part, for instance).
+  const putPart = (name: string, bytes: Uint8Array): void => {
+    if (targetEntries.has(name)) replacements.set(name, bytes)
+    else additions.set(name, bytes)
+  }
+
   for (const page of wanted) {
     const slideName = `ppt/slides/slide${page}.xml`
     const targetSlide = targetEntries.get(slideName)
@@ -156,31 +237,12 @@ export function splicePptxPages(target: Uint8Array, reference: Uint8Array, pages
     if (referenceRels === undefined) {
       if (targetRels !== undefined) replacements.set(relsName, null)
     } else {
-      const rewritten = strFromU8(readEntryBytes(referenceRels, reference)).replace(
-        MEDIA_TARGET,
-        (whole, prefix: string, fileName: string) => {
-          const entry = referenceEntries.get(`ppt/media/${fileName}`)
-          if (entry === undefined) {
-            throw new PptError('PPT_UPDATE_PATCH_UNAVAILABLE', `the rebuilt deck references a media part it does not ship: ${fileName}`)
-          }
-          const bytes = readEntryBytes(entry, reference)
-          const hash = digest(bytes)
-          const existing = mediaByHash.get(hash)
-          if (existing !== undefined) {
-            mediaReused += 1
-            return `${prefix}${existing}`
-          }
-          const extension = (/\.[a-z0-9]+$/iu.exec(fileName)?.[0] ?? '.png').slice(1).toLowerCase()
-          const added = `image${nextMedia}.${extension}`
-          nextMedia += 1
-          additions.set(`ppt/media/${added}`, bytes)
-          mediaAdded.push(added)
-          addedExtensions.add(extension)
-          mediaByHash.set(hash, added)
-          return `${prefix}${added}`
-        },
+      const rewritten = rewriteMediaRelationships(
+        relsName,
+        strFromU8(readEntryBytes(referenceRels, reference)),
+        remapMediaTarget,
       )
-      replacements.set(relsName, strToU8(rewritten))
+      putPart(relsName, strToU8(rewritten))
     }
 
     const notesName = `ppt/notesSlides/notesSlide${page}.xml`
@@ -196,9 +258,19 @@ export function splicePptxPages(target: Uint8Array, reference: Uint8Array, pages
       }
       replacements.set(notesName, readEntryBytes(referenceNotes, reference))
       const notesRelsName = `ppt/notesSlides/_rels/notesSlide${page}.xml.rels`
+      const targetNotesRels = targetEntries.get(notesRelsName)
       const referenceNotesRels = referenceEntries.get(notesRelsName)
-      if (referenceNotesRels !== undefined && targetEntries.has(notesRelsName)) {
-        replacements.set(notesRelsName, readEntryBytes(referenceNotesRels, reference))
+      if (referenceNotesRels === undefined) {
+        if (targetNotesRels !== undefined) replacements.set(notesRelsName, null)
+      } else {
+        // Notes slides can embed media too (a speaker-note picture, a logo).
+        // Those relationships need the same media remap/copy as slide rels.
+        const rewritten = rewriteMediaRelationships(
+          notesRelsName,
+          strFromU8(readEntryBytes(referenceNotesRels, reference)),
+          remapMediaTarget,
+        )
+        putPart(notesRelsName, strToU8(rewritten))
       }
       notesReplaced.push(page)
     }
@@ -207,12 +279,33 @@ export function splicePptxPages(target: Uint8Array, reference: Uint8Array, pages
   // Which media survive: everything some relationship still points at after the
   // swap, plus everything we are about to add.
   const referenced = new Set<string>()
-  for (const entry of targetDirectory.entries) {
-    if (!entry.name.endsWith('.rels')) continue
-    const replacement = replacements.get(entry.name)
+  const relsNames = new Set<string>([
+    ...targetDirectory.entries.map(entry => entry.name).filter(name => name.endsWith('.rels')),
+    ...[...additions.keys()].filter(name => name.endsWith('.rels')),
+  ])
+  for (const name of relsNames) {
+    const replacement = replacements.get(name)
     if (replacement === null) continue
-    const xml = replacement === undefined ? strFromU8(readEntryBytes(entry, target)) : strFromU8(replacement)
-    for (const match of xml.matchAll(MEDIA_TARGET)) referenced.add(match[2]!)
+    let xml: string
+    if (replacement !== undefined) xml = strFromU8(replacement)
+    else {
+      const added = additions.get(name)
+      if (added !== undefined) xml = strFromU8(added)
+      else {
+        const entry = targetEntries.get(name)
+        if (entry === undefined) continue
+        xml = strFromU8(readEntryBytes(entry, target))
+      }
+    }
+    for (const match of xml.matchAll(RELATIONSHIP)) {
+      const tag = match[0]
+      if (EXTERNAL_MODE.test(tag)) continue
+      const targetValue = TARGET_ATTRIBUTE.exec(tag)?.[1]
+      if (targetValue === undefined) continue
+      const part = relationshipTargetPart(name, targetValue)
+      const media = part === undefined ? null : MEDIA_PART.exec(part)
+      if (media !== null) referenced.add(media[1]!)
+    }
   }
   const pruned: string[] = []
   const prunedNames = new Set<string>()

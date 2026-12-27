@@ -1,4 +1,4 @@
-import { open, readFile, rm } from 'node:fs/promises'
+import { access, open, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -16,6 +16,7 @@ import { deckPageCount, splicePptxPages, type PptxPatchReport } from './patch.ts
 import { planSlideAnimations, TEXT_ANIMATION_DIRECTIONS, TEXT_ANIMATION_EFFECTS, TEXT_ANIMATION_STARTS, type AnimationPlan, type SlideAnimationPlanEntry, type TextAnimation } from './animation.ts'
 import { SLIDE_TRANSITION_DIRECTIONS, SLIDE_TRANSITION_SPEEDS, SLIDE_TRANSITION_TYPES, type SlideTransition, type SlideTransitionPlan } from './transitions.ts'
 import { resolveWorkspacePath, workspaceRelative } from './paths.ts'
+import { keynoteCandidates, powerPointCandidates, pptImageBackendOrder, type PptImageBackend } from './platform.ts'
 import { createPptx, inspectPptxPackage } from './pptx.ts'
 import { createPptxFromSvg, type SvgLaneSummary } from './svg-lane.ts'
 import { applyVisualReview, type PptQualityReport } from './quality.ts'
@@ -509,7 +510,9 @@ const PPT_THEMES_OUTPUT = {
     usage: { type: 'string', required: true },
     warnings: { type: 'array', items: { type: 'string' }, required: true },
     themes: {
-      type: 'array', required: true,
+      // Present only for the catalogue call; a theme_id lookup answers with
+      // the requested theme instead of repeating the whole catalogue.
+      type: 'array',
       items: {
         type: 'object',
         properties: {
@@ -762,7 +765,6 @@ function pptThemesTool() {
         return {
           usage: catalog.usage,
           warnings,
-          themes: PPT_THEMES.map(themeSummary),
           motif: {
             id: definition.id, name: definition.name, placement: definition.placement,
             description: definition.description, width: definition.width, height: definition.height,
@@ -811,7 +813,6 @@ function pptThemesTool() {
       return {
         usage: catalog.usage,
         warnings,
-        themes: PPT_THEMES.map(themeSummary),
         theme: {
           id: theme.id,
           name: theme.name,
@@ -870,7 +871,7 @@ function pptThemesTool() {
 function pptFontsTool(ctx: Context) {
   return defineTool({
     name: 'ppt_fonts',
-    description: 'Inspect the fonts this machine can actually use before choosing Art Direction typography. scope=registry lists the plugin approved families with deterministic recommendations; scope=installed adds every font face installed on this machine with its PANOSE, pitch/family byte, charset, glyph counts, and embedding permission, which is what you need to pick a font this deck will really render with. Supply install_path to install a font file from disk into the current user font directory.',
+    description: 'Inspect the fonts this machine can actually use before choosing Art Direction typography. scope=registry lists the plugin approved families with deterministic recommendations; scope=installed adds every font face installed on this machine with its PANOSE, pitch/family byte, charset, glyph counts, and embedding permission, which is what you need to pick a font this deck will really render with. Supply install_path with a font file inside the workspace to install it into the current user font directory.',
     parameters: {
       text: { type: 'string', description: 'Optional 1..500 Unicode code point sample. Installed results and recommendations must cover every non-whitespace character.' },
       role: {
@@ -892,7 +893,7 @@ function pptFontsTool(ctx: Context) {
       },
       install_path: {
         type: 'string',
-        description: 'Optional workspace-relative or absolute .ttf/.otf/.ttc path to install for the current user, so a font on disk can be named by the deck afterwards.',
+        description: 'Optional workspace-relative .ttf/.otf/.ttc path to install for the current user, so a font on disk can be named by the deck afterwards. Paths outside the workspace are rejected (an absolute path is accepted only when it resolves inside the workspace).',
       },
       dry_run: { type: 'boolean', description: 'Report what install_path would do without writing any file or registry entry.' },
     },
@@ -1039,16 +1040,25 @@ const SLIDE = {
 function outlineTool(ctx: Context) {
   return defineTool({
     name: 'ppt_outline',
-    description: 'Step one of both lanes: validate a strict PPT outline and optional structured art direction authored by this agent, then atomically create outline.json and design-plan.json without invoking another LLM.',
+    description: 'Step one of both lanes: validate a strict PPT outline and optional structured art direction authored by this agent, then atomically write outline.json and design-plan.json without invoking another LLM. Pass artifact_dir from a previous call to rewrite that artifact in place when retrying after validation feedback.',
     parameters: {
-      artifact_title: { type: 'string', required: true, description: 'Title used only to allocate the artifact directory slug.' },
+      artifact_title: { type: 'string', description: 'Title used only to allocate a new artifact directory slug. Required unless artifact_dir is supplied.' },
+      artifact_dir: { type: 'string', description: 'Existing artifact directory returned by a previous ppt_outline call. When supplied, outline.json and design-plan.json are rewritten in place and no new -2/-3 directory is allocated, so a validation retry updates the same artifact.' },
       slides: {
         type: 'array', required: true, items: SLIDE,
         description: 'Ordered 1..60 slide objects. Each must contain exactly page, type, title, content, and style; unknown slide fields are rejected.',
       },
       art_direction: {
         type: 'object', additionalProperties: true,
-        description: 'Optional versioned deck-level and per-slide Art Direction. The PPT persona supplies this by default; omitted calls remain in legacy mode.',
+        description: [
+          'Optional versioned deck-level and per-slide Art Direction. The PPT persona supplies this by default; omitted calls remain in legacy mode. Unknown fields are rejected.',
+          'Required top-level fields: version? (literal 1, default 1), concept (1..100 chars), audience_effect (1..180), palette, typography, rhythm, slides (1..60 entries, one per outline page).',
+          'palette: {background: #RRGGBB[1..4], surface: #RRGGBB[1..4], accent: #RRGGBB, text: #RRGGBB[1..4]} — six-digit hex only; arrays need at least one colour.',
+          'typography: {display, body, latin, code}, each {family: string (registered or installed font family), weight: 100..900 integer}.',
+          'rhythm: {background_sequence: Array<base|inverse|accent|image> with exactly one entry per slide matching each slide.background_role, max_grouped_frame_slides? (0..60, default 2), max_same_composition_run? (1..6, default 1)}.',
+          'slides[]: {page: 1..N matching the outline index, job (1..160), takeaway (1..180), composition: hero|editorial-split|asymmetric-split|process|layered|data-focus|quote|full-bleed|closing, density: low|medium|high, background_role: base|inverse|accent|image, title_treatment: statement|question|label|number-led, visual_anchor: {kind: none|typography|image|data|code|diagram, role, min_area_ratio: 0.05..0.9 required unless kind is none}, frame_policy: none|single|grouped, allow_intentional_repeat? (boolean, default false)}.',
+          'Read ppt_themes with theme_id and page_types for a conforming palette, typography and per-page visual plan before authoring.',
+        ].join(' '),
       },
       theme_id: {
         type: 'string',
@@ -1061,6 +1071,11 @@ function outlineTool(ctx: Context) {
     },
     async execute(args, exec) {
       const { workspace } = browserExecution(exec)
+      const artifactDir = typeof args.artifact_dir === 'string' && args.artifact_dir.trim().length > 0 ? args.artifact_dir.trim() : undefined
+      const artifactTitle = typeof args.artifact_title === 'string' && args.artifact_title.trim().length > 0 ? args.artifact_title.trim() : undefined
+      if (artifactDir === undefined && artifactTitle === undefined) {
+        throw new PptError('PPT_OUTLINE_INVALID', 'ppt_outline requires artifact_title unless artifact_dir is supplied')
+      }
       const fontDirs = ctx.pptRuntime.options.fontDirs
       const fonts = await discoverRegisteredFonts(fontDirs)
       // A deck may name any family that is actually installed on this machine.
@@ -1073,9 +1088,10 @@ function outlineTool(ctx: Context) {
         ? []
         : installedFontsAsDiscovered(await listInstalledFonts(fontDirs), new Set(unknown))
       return writePptOutline(
-        workspace, args.artifact_title, args.slides, ctx.pptRuntime.options.outputRoot, exec.signal, args.art_direction,
+        workspace, artifactTitle, args.slides, ctx.pptRuntime.options.outputRoot, exec.signal, args.art_direction,
         { discovered: [...fonts, ...extra], platform: process.platform },
         args.theme_id,
+        artifactDir,
       )
     },
   })
@@ -1320,7 +1336,7 @@ function pptxTool(ctx: Context) {
       },
       finalize_visual_review: {
         type: 'boolean',
-        description: 'After read_image review and writing visual-review.json, set true to validate that independent review and recompute the four quality gates without regenerating the PPTX.',
+        description: 'After read_image review and writing visual-review.json, set true to validate that independent review and recompute the four quality gates without regenerating the PPTX. Because the deck is not rebuilt, passing a non-empty effects array together with this flag is rejected.',
       },
       effects: MOTION_EFFECTS_PARAM,
     },
@@ -1333,6 +1349,9 @@ function pptxTool(ctx: Context) {
       const motion = buildMotionPlans(args.effects)
       if (args.html_path !== undefined && args.svg_path !== undefined) {
         throw new PptError('PPT_CREATE_INPUT_INVALID', 'html_path and svg_path are mutually exclusive; pass one authoring source')
+      }
+      if (args.finalize_visual_review === true && args.effects !== undefined && args.effects.length > 0) {
+        throw new PptError('PPT_CREATE_INPUT_INVALID', 'finalize_visual_review recomputes the quality report without regenerating the PPTX, so effects cannot be applied; omit effects or rebuild with html_path/svg_path')
       }
       if (args.finalize_visual_review !== true && args.html_path === undefined && args.svg_path === undefined) {
         throw new PptError('PPT_CREATE_INPUT_INVALID', 'pass html_path from html_create or an authored svg_path; outline_path alone is a content plan')
@@ -1373,7 +1392,7 @@ function pptxTool(ctx: Context) {
       }
       const conversion = await createPptx(
         ctx.pptRuntime.browser, owner, workspace, args.html_path!, args.outline_path, normalizedOutput,
-        args.fallback_mode, exec.signal, motion.transitions, motion.animations,
+        args.fallback_mode, exec.signal, motion.transitions, motion.animations, ctx.pptRuntime.options.fontDirs,
       )
       const htmlPreviews = Array.from({ length: conversion.page_count }, (_, index) => join(artifact, 'preview', `page-${String(index + 1).padStart(3, '0')}.png`))
       const report = await ctx.pptRuntime.quality.evaluate(
@@ -1388,6 +1407,50 @@ function pptxTool(ctx: Context) {
   })
 }
 
+/** Renderer backends a caller may select on this platform; mirrors pptImageBackendOrder in platform.ts. */
+function pptImageBackendChoices(platform: NodeJS.Platform = process.platform): Array<'auto' | PptImageBackend> {
+  if (platform === 'darwin') return ['auto', 'keynote', 'powerpoint', 'libreoffice']
+  if (platform === 'win32') return ['auto', 'powerpoint', 'libreoffice']
+  return ['auto', 'libreoffice']
+}
+
+async function anyCandidateExists(candidates: readonly string[]): Promise<boolean> {
+  for (const candidate of candidates) {
+    try {
+      await access(candidate)
+      return true
+    } catch {
+      // Try the next install location.
+    }
+  }
+  return false
+}
+
+/**
+ * Native-app backends this call would actually attempt to launch. LibreOffice
+ * renders headless inside the sandbox and never needs the native-automation
+ * approval; a native backend whose application is absent on this machine is
+ * skipped by renderer discovery before any process is launched.
+ */
+export async function requestedNativeBackends(
+  platform: NodeJS.Platform,
+  backend: string,
+  exists: (candidates: readonly string[]) => Promise<boolean> = anyCandidateExists,
+): Promise<Array<'keynote' | 'powerpoint'>> {
+  const requested: 'auto' | PptImageBackend = backend === 'keynote' || backend === 'powerpoint' || backend === 'libreoffice'
+    ? backend
+    : 'auto'
+  const native: Array<'keynote' | 'powerpoint'> = []
+  for (const candidate of pptImageBackendOrder(platform, requested)) {
+    if (candidate === 'keynote' && platform === 'darwin') {
+      if (await exists(keynoteCandidates(platform))) native.push('keynote')
+    } else if (candidate === 'powerpoint' && (platform === 'darwin' || platform === 'win32')) {
+      if (await exists(powerPointCandidates(platform))) native.push('powerpoint')
+    }
+  }
+  return native
+}
+
 function pptImageTool(ctx: Context) {
   return defineTool({
     name: 'ppt_image',
@@ -1395,8 +1458,8 @@ function pptImageTool(ctx: Context) {
     parameters: {
       pptx_path: { type: 'string', required: true, description: 'Workspace-relative .pptx file to render.' },
       backend: {
-        type: 'string', enum: ['auto', 'keynote', 'powerpoint', 'libreoffice'],
-        description: 'Renderer selection. Auto uses Keynote, LibreOffice, then PowerPoint screen capture on macOS; PowerPoint then LibreOffice on Windows; LibreOffice on Linux.',
+        type: 'string', enum: pptImageBackendChoices(),
+        description: `Renderer selection; values are trimmed to this platform (${process.platform}): ${pptImageBackendChoices().join(', ')}. Auto uses Keynote, LibreOffice, then PowerPoint screen capture on macOS; PowerPoint then LibreOffice on Windows; LibreOffice on Linux. Native Keynote/PowerPoint automation asks for approval only when that application is actually present and would be launched.`,
       },
       force: { type: 'boolean', description: 'Ignore a complete matching render cache and reopen the PPTX.' },
       screen_index: {
@@ -1414,16 +1477,18 @@ function pptImageTool(ctx: Context) {
     },
     async execute(args, exec) {
       const { owner, workspace } = browserExecution(exec)
+      const nativeBackends = await requestedNativeBackends(process.platform, args.backend ?? 'auto')
+      const nativeAutomationApproved = nativeBackends.length > 0
       const rendered = await ctx.pptRuntime.pptImage.render(owner, workspace, args.pptx_path, {
-        backend: args.backend,
+        backend: args.backend as 'auto' | PptImageBackend | undefined,
         force: args.force === true,
-        nativeAutomationApproved: process.platform !== 'linux' && args.backend !== 'libreoffice',
+        nativeAutomationApproved,
         screenIndex: args.screen_index,
       }, exec.signal)
       const quality = rendered.status === 'passed' && args.refresh_quality === true
         ? await ctx.pptRuntime.quality.refresh(
           owner, workspace, args.pptx_path, await ctx.pptRuntime.canReviewImages(exec.agent), exec.signal,
-          process.platform !== 'linux' && args.backend !== 'libreoffice',
+          nativeAutomationApproved,
         )
         : undefined
       return {
@@ -1548,7 +1613,7 @@ function pptUpdateTool(ctx: Context) {
           })
           : await createPptx(
             ctx.pptRuntime.browser, owner, workspace, args.html_path!, args.outline_path,
-            workspaceRelative(workspace, temporary), 'reject', exec.signal, motion.transitions, motion.animations,
+            workspaceRelative(workspace, temporary), 'reject', exec.signal, motion.transitions, motion.animations, ctx.pptRuntime.options.fontDirs,
           )
         const referenceBytes = new Uint8Array(await readFile(temporary))
         const targetBytes = new Uint8Array(await readFile(deckPath))
@@ -1564,6 +1629,16 @@ function pptUpdateTool(ctx: Context) {
         } else {
           try {
             const spliced = splicePptxPages(targetBytes, referenceBytes, args.pages)
+            // Same structural gate the create path runs, before anything is
+            // committed. A splice that produced an unreadable package is
+            // treated as a refused patch, so the caller still receives a
+            // valid deck from the full rebuild instead of a hard failure.
+            try {
+              inspectPptxPackage(spliced.bytes, outline.length)
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error)
+              throw new PptError('PPT_UPDATE_PATCH_UNAVAILABLE', `the patched package failed structural validation: ${reason}`, { cause: error })
+            }
             bytes = spliced.bytes
             patch = spliced.report
             mode = 'patch'
@@ -1574,8 +1649,8 @@ function pptUpdateTool(ctx: Context) {
             mode = 'full'
           }
         }
-        // Same structural gate the create path runs, before anything is
-        // committed: a splice that produced an unreadable package must not land.
+        // The reference deck already passed its own create gate; this final
+        // check also covers the full-rebuild fallback selected above.
         inspectPptxPackage(bytes, outline.length)
         // Overwriting is the point: a revision replaces the deck it revises.
         await atomicWriteFile(outputPath, bytes, { signal: exec.signal, overwrite: true })
@@ -1701,8 +1776,10 @@ export function apply(ctx: Context): void {
   // document half of the merged surface. See schemas.ts for why this package
   // inherits them rather than mounting a second registration.
   //
-  // The deny list below is a *snapshot of the global view at apply() time*, and
-  // presets are mounted eagerly when their row registers (agent-preset-registry
+  // The initial deny list below is a *snapshot of the global view at apply()
+  // time* (the deferred audit later extends it to foreign tools that mount
+  // after this preset), and presets are mounted eagerly when their row
+  // registers (agent-preset-registry
   // `register → activate → mountPreset`). Which symptom an office bundle caused
   // therefore depended on composition order:
   //   - office row registered BEFORE this preset → its tools were in the
@@ -1720,16 +1797,28 @@ export function apply(ctx: Context): void {
   // would turn a documented host mode into a mount-time failure.
   const inheritedUnexpected = visibleToolNames(ctx)
     .filter(toolName => !allow.has(toolName) && toolName !== RESERVED_PTC_TRANSPORT)
-  if (inheritedUnexpected.length > 0) ctx.tools.restrict({ deny: inheritedUnexpected })
+  // Restrictions are cumulative and `restrict()` accepts names before anything
+  // offers them, so the deferred audit can deny foreign tools that mount after
+  // this preset. Keep every disposer so unloading releases the whole mask.
+  const deniedTools = new Set<string>(inheritedUnexpected)
+  const denyDisposers: Array<() => void> = []
+  if (inheritedUnexpected.length > 0) denyDisposers.push(ctx.tools.restrict({ deny: inheritedUnexpected }))
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const previous = await next()
-    if (previous.kind !== 'allow' || (process.platform !== 'darwin' && process.platform !== 'win32')) return previous
+    if (previous.kind !== 'allow' || exec.name !== 'ppt_image') return previous
     const args = typeof exec.arguments === 'object' && exec.arguments !== null ? exec.arguments as Record<string, unknown> : {}
-    const needsNativeApp = exec.name === 'ppt_image' && args.backend !== 'libreoffice'
-    return needsNativeApp
-      ? { kind: 'ask', reason: '允许插件用固定的只读脚本启动本机 Keynote 或 PowerPoint，并只把逐页 PNG 写入当前 PPT 产物目录；macOS PowerPoint兜底还可能请求“屏幕录制”权限。' }
-      : previous
+    const backend = typeof args.backend === 'string' ? args.backend : 'auto'
+    // Ask only when a native application is present and would actually be
+    // launched; LibreOffice renders headless inside the sandbox.
+    const native = await requestedNativeBackends(process.platform, backend)
+    if (native.length === 0) return previous
+    const labels = native.map(name => name === 'keynote' ? 'Keynote' : 'PowerPoint')
+    const screenNote = native.includes('powerpoint') && process.platform === 'darwin' ? '；macOS PowerPoint 兜底还可能请求“屏幕录制”权限' : ''
+    return {
+      kind: 'ask',
+      reason: `允许插件用固定的只读脚本启动本机 ${labels.join(' 或 ')}，并只把逐页 PNG 写入当前 PPT 产物目录${screenNote}。`,
+    }
   })
 
   const descriptions: Record<typeof PPT_TOOL_NAMES[number], string> = {
@@ -1780,10 +1869,14 @@ export function apply(ctx: Context): void {
   // "The application could not start or stopped unexpectedly.". The audit
   // therefore reports divergence through ctx.pptRuntime.recordToolSurface()
   // plus a named warning instead of throwing; the preset's own lock-down stays
-  // where it belongs, in ctx.tools.restrict() above, which denies only the
-  // unexpected tools inherited at apply() time.
+  // where it belongs, in ctx.tools.restrict(): the apply()-time snapshot denies
+  // inherited tools, and the deferred audit extends the same restriction to
+  // foreign tools that mount later (restrict accepts names before they are
+  // offered). Tools the restriction still cannot hide are reported as
+  // `unexpected`; tools it denied are reported through a warning.
   ctx.effect(function* () {
     let active = true
+    let restricting = false
     const audit = () => {
       if (!active) return
       const scope = hostScopeOf(ctx)
@@ -1793,7 +1886,28 @@ export function apply(ctx: Context): void {
         warn(ctx, 'PPT preset tools require a scoped DSH context; the tool-surface audit was skipped')
         return
       }
-      const visible = visibleToolNames(ctx, scope).sort()
+      let visible = visibleToolNames(ctx, scope).sort()
+      const foreign = visible.filter(toolName =>
+        !allow.has(toolName) && toolName !== RESERVED_PTC_TRANSPORT && !deniedTools.has(toolName))
+      if (foreign.length > 0) {
+        // A later-mounted plugin tool (for example DSH Desktop's
+        // load_workspace_dependencies) is outside the apply()-time snapshot.
+        // Deny it now so the model never sees a tool outside the preset's
+        // surface. `restricting` suppresses the tools/change this restriction
+        // emits, which would otherwise queue another audit for our own write.
+        restricting = true
+        try {
+          denyDisposers.push(ctx.tools.restrict({ deny: foreign }))
+          for (const toolName of foreign) deniedTools.add(toolName)
+          visible = visibleToolNames(ctx, scope).sort()
+          warn(ctx, `PPT preset denied ${foreign.length} tool(s) registered by other plugins: ${foreign.join(', ')}`)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          warn(ctx, `PPT preset could not deny ${foreign.length} tool(s) registered by other plugins: ${message}`)
+        } finally {
+          restricting = false
+        }
+      }
       // The reserved PTC transport is part of the host's presentation, not a
       // registration from another plugin, so it is not a divergence to report.
       const unexpected = visible.filter(toolName => !allow.has(toolName) && toolName !== RESERVED_PTC_TRANSPORT)
@@ -1814,8 +1928,9 @@ export function apply(ctx: Context): void {
       const office = { available: officeVisible.length > 0, visible: officeVisible, missing: officeMissing }
       ctx.pptRuntime.recordToolSurface({ visible, missing, unexpected, office })
       if (unexpected.length > 0) {
-        // Other plugins may mount after this preset, so warn and keep the
-        // preset's surface usable instead of aborting the host.
+        // The restriction could not hide these tools (for example an unscoped
+        // or non-restrictable composition), so warn and keep the preset's
+        // surface usable instead of aborting the host.
         warn(ctx, `PPT preset sees ${unexpected.length} tool(s) registered by other plugins: ${unexpected.join(', ')}`)
       }
       if (missing.length > 0) {
@@ -1847,7 +1962,7 @@ export function apply(ctx: Context): void {
     runAudit()
     let scheduled = false
     const dispose = ctx.on('tools/change', () => {
-      if (scheduled) return
+      if (scheduled || restricting) return
       scheduled = true
       queueMicrotask(() => {
         if (!active) return
@@ -1859,6 +1974,13 @@ export function apply(ctx: Context): void {
       active = false
       scheduled = false
       dispose()
+      for (const release of denyDisposers.splice(0).reverse()) {
+        try {
+          release()
+        } catch {
+          // The scope may already be unwinding; a rejected release must not mask that.
+        }
+      }
     }
   }, 'ppt-tools-surface-audit')
 }

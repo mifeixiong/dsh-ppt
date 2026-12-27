@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
@@ -76,7 +76,9 @@ describe('PPT image rendering runtime', () => {
     return { executable, application, capture }
   }
 
-  it('normalizes pages, creates contact sheets, reuses cache, and preserves a complete render after an incomplete retry', async () => {
+  // The fake renderers below are POSIX shell scripts; Windows covers the runtime
+  // through the renderer-free cases instead.
+  it.skipIf(process.platform === 'win32')('normalizes pages, creates contact sheets, reuses cache, and preserves a complete render after an incomplete retry', async () => {
     const pptxPath = await makeDeck(2)
     const fake = await fakeKeynote(2)
     const runtime = new PptImageRuntime(subprocess, sandbox, resources, {
@@ -87,6 +89,8 @@ describe('PPT image rendering runtime', () => {
     expect(first).toMatchObject({ backend: 'keynote', page_count: 2, cached: false })
     expect(first.image_paths).toHaveLength(2)
     expect(first.contact_sheet_paths).toHaveLength(1)
+    // The temporary render directory is removed before it is untracked.
+    expect(resources.state(owner)?.temporaryPaths.size).toBe(0)
     expect(await sharp(join(workspace.root, first.image_paths[0]!)).metadata()).toMatchObject({ width: 1280, height: 720 })
 
     const cached = await runtime.render(owner, workspace.root, pptxPath, { nativeAutomationApproved: true })
@@ -116,7 +120,23 @@ describe('PPT image rendering runtime', () => {
     await expect(unavailable.render(owner, workspace.root, pptxPath, {}, controller.signal)).rejects.toMatchObject({ code: 'PPT_ABORTED' })
   })
 
-  it('uses macOS PowerPoint screen capture only after clean renderers and center-crops the display', async () => {
+  it('accepts an upper-case .PPTX extension and still rejects other extensions', async () => {
+    const pptxPath = await makeDeck(1)
+    const upper = join(workspace.root, 'artifact', 'DECK.PPTX')
+    await copyFile(join(workspace.root, pptxPath), upper)
+    const unavailable = new PptImageRuntime(subprocess, sandbox, resources, {
+      soffice: [join(workspace.root, 'missing-soffice')], pdftoppm: [join(workspace.root, 'missing-pdftoppm')],
+    }, [], 'linux')
+    await expect(unavailable.render(owner, workspace.root, 'artifact/DECK.PPTX')).resolves.toMatchObject({
+      status: 'not_available', page_count: 1,
+    })
+    const wrongExtension = join(workspace.root, 'artifact', 'deck.PPT')
+    await copyFile(join(workspace.root, pptxPath), wrongExtension)
+    await expect(unavailable.render(owner, workspace.root, 'artifact/deck.PPT'))
+      .rejects.toMatchObject({ code: 'PPT_PATH_INVALID' })
+  })
+
+  it.skipIf(process.platform === 'win32')('uses macOS PowerPoint screen capture only after clean renderers and center-crops the display', async () => {
     const pptxPath = await makeDeck(2)
     const fake = await fakePowerPointScreen(2)
     const runtime = new PptImageRuntime(subprocess, sandbox, resources, {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
-  fontLookup, installFontFile, listInstalledFonts, pitchFamilyFromPanose, subsetFontForText,
+  fontLookup, installFontFile, listInstalledFontFamilies, listInstalledFonts, pitchFamilyFromPanose, subsetFontForText,
   type InstalledFontFace,
 } from '../../src/font-files.ts'
 import { systemFontDirectories } from '../../src/platform.ts'
@@ -208,6 +208,20 @@ describe('listInstalledFonts', () => {
       const weights = first.filter(face => face.file === file).map(face => face.weightClass)
       expect([...weights].sort((a, b) => a - b)).toEqual(weights)
     }
+  })
+})
+
+describe('listInstalledFontFamilies', () => {
+  it.skipIf(trueTypeSource === undefined)('lists the same families as the full inventory without hashing files', async () => {
+    const faces = await scan()
+    const families = await listInstalledFontFamilies([fonts], 'linux')
+    expect(new Set(families.map(entry => entry.family))).toEqual(new Set(faces.map(face => face.family)))
+    for (const entry of families) {
+      expect(entry.family.length).toBeGreaterThan(0)
+      const matching = faces.find(face => face.family === entry.family && face.postscriptName === entry.postscriptName)
+      expect(matching).toBeDefined()
+    }
+    expect(families.some(entry => entry.family.toLowerCase().includes('broken'))).toBe(false)
   })
 })
 

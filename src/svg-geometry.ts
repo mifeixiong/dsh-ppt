@@ -892,63 +892,96 @@ export function pathListXml(subpaths: readonly SubPath[], box: Box, options: Pat
   return `<a:pathLst><a:path w="${width}" h="${height}" fill="${fill}" stroke="1">${parts.join('')}</a:path></a:pathLst>`
 }
 
+export interface DashSegment {
+  /**
+   * Dash length in DrawingML units: 1/1000 of a percent of the stroke width
+   * (`100000` is one line width, the unit `a:ds/@d` expects).
+   */
+  d: number
+  /** Gap length in the same units (`a:ds/@sp`). */
+  sp: number
+}
+
 export interface DashSpec {
-  preset?: 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDot' | 'sysDash'
-  custom?: { d: number; sp: number }
+  preset?: 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDot' | 'sysDash' | 'sysDashDot' | 'sysDashDotDot'
+  /** One or more dash/gap pairs, emitted as `<a:ds>` children of `<a:custDash>`. */
+  custom?: readonly DashSegment[]
 }
 
 type DashPreset = NonNullable<DashSpec['preset']>
 
-/** Dash families whose DrawingML preset reproduces the SVG rhythm. */
-const DASH_PRESET_FAMILIES: ReadonlyArray<{ readonly values: readonly number[]; readonly preset: DashPreset }> = [
-  { values: [1, 1], preset: 'sysDot' },
-  { values: [2, 2], preset: 'sysDot' },
-  { values: [4, 4], preset: 'dash' },
-  { values: [6, 6], preset: 'dash' },
-  { values: [6, 3], preset: 'dash' },
-  { values: [8, 8], preset: 'dash' },
-  { values: [4, 2, 1, 2], preset: 'dashDot' },
-  { values: [8, 2, 1, 2], preset: 'lgDashDot' },
+/**
+ * DrawingML presets are rhythms in multiples of the line width (ECMA-376
+ * ST_PresetLineDashVal): each 1 is one line width of ink and each 0 one line
+ * width of gap. A preset therefore reproduces an SVG `stroke-dasharray` only
+ * when the authored lengths match these multiples times the stroke width;
+ * anything else keeps its exact lengths as a custom dash.
+ */
+const DASH_PRESET_FAMILIES: ReadonlyArray<{ readonly multiples: readonly number[]; readonly preset: DashPreset }> = [
+  { multiples: [1, 3], preset: 'dot' },
+  { multiples: [1, 1], preset: 'sysDot' },
+  { multiples: [3, 1], preset: 'sysDash' },
+  { multiples: [4, 3], preset: 'dash' },
+  { multiples: [8, 3], preset: 'lgDash' },
+  { multiples: [3, 1, 1, 1], preset: 'sysDashDot' },
+  { multiples: [4, 3, 1, 3], preset: 'dashDot' },
+  { multiples: [8, 3, 1, 3], preset: 'lgDashDot' },
+  { multiples: [3, 1, 1, 1, 1, 1], preset: 'sysDashDotDot' },
+  { multiples: [8, 3, 1, 3, 1, 3], preset: 'lgDashDotDot' },
 ]
 
+/** 100,000 DrawingML units make one line width (100% of the stroke width). */
+const DASH_UNITS_PER_LINE_WIDTH = 100_000
+
+function invalidDash(value: string, reason: string): never {
+  throw new PptError('SVG_GEOMETRY_INVALID', `invalid stroke-dasharray ${JSON.stringify(value)}: ${reason}`)
+}
+
 /**
- * Map `stroke-dasharray` to a DrawingML preset when the pattern is one of the
- * named families, otherwise to a single custom dash/gap pair expressed in
- * percent of line width (DrawingML has no multi-length dash pattern).
+ * Map `stroke-dasharray` to a DrawingML preset when the pattern is exactly one
+ * of the named rhythms at this stroke width, otherwise to one `<a:ds>` pair per
+ * dash/gap pair expressed in 1/1000 of a percent of the line width. Malformed
+ * values throw instead of silently degrading to a solid line.
  */
 export function dashFromArray(value: string, strokeWidthPx: number): DashSpec | undefined {
   const text = value.trim()
-  if (text === '') return undefined
+  if (text === '') invalidDash(value, 'the value is empty')
   if (text.toLowerCase() === 'none') return { preset: 'solid' }
 
   const values: number[] = []
   for (const token of text.split(/[\s,]+/u)) {
     if (token === '') continue
-    if (!NUMBER_PATTERN.test(token)) return undefined
+    if (!NUMBER_PATTERN.test(token)) invalidDash(value, `unsupported length ${JSON.stringify(token)}`)
     const parsed = Number(token)
-    if (!Number.isFinite(parsed) || parsed < 0) return undefined
+    if (!Number.isFinite(parsed)) invalidDash(value, `length ${JSON.stringify(token)} is not finite`)
+    if (parsed < 0) invalidDash(value, `length ${JSON.stringify(token)} is negative`)
     values.push(parsed)
   }
-  if (values.length === 0) return undefined
+  if (values.length === 0) invalidDash(value, 'no lengths were found')
 
   // An odd list repeats once, so `4` means `4 4` and `4 2 1` means `4 2 1 4 2 1`.
   const pattern = values.length % 2 === 0 ? values : [...values, ...values]
   if (pattern.every(entry => entry === 0)) return { preset: 'solid' }
 
+  const strokeWidth = Number.isFinite(strokeWidthPx) && strokeWidthPx > 0 ? strokeWidthPx : 1
   for (const family of DASH_PRESET_FAMILIES) {
-    if (family.values.length !== pattern.length) continue
-    if (family.values.every((entry, index) => entry === pattern[index])) return { preset: family.preset }
+    if (family.multiples.length !== pattern.length) continue
+    const matches = family.multiples.every((multiple, index) => {
+      const expected = multiple * strokeWidth
+      const actual = pattern[index] ?? 0
+      return Math.abs(actual - expected) <= 1e-6 * Math.max(1, expected)
+    })
+    if (matches) return { preset: family.preset }
   }
 
-  const [dash = 0, gap = 0] = pattern
-  if (pattern.length === 2 && (dash === 12 || dash === 16)) return { preset: 'lgDash' }
-  if (pattern.length === 2 && dash === gap && dash <= 2) return { preset: 'sysDot' }
-
-  const strokeWidth = Number.isFinite(strokeWidthPx) && strokeWidthPx > 0 ? strokeWidthPx : 0.001
-  return {
-    custom: {
-      d: Math.max(1, Math.round(dash / strokeWidth * 100000)),
-      sp: Math.max(1, Math.round(gap / strokeWidth * 100000)),
-    },
+  const segments: DashSegment[] = []
+  for (let index = 0; index < pattern.length; index += 2) {
+    const dash = pattern[index] ?? 0
+    const gap = pattern[index + 1] ?? 0
+    segments.push({
+      d: Math.max(1, Math.round(dash / strokeWidth * DASH_UNITS_PER_LINE_WIDTH)),
+      sp: Math.max(1, Math.round(gap / strokeWidth * DASH_UNITS_PER_LINE_WIDTH)),
+    })
   }
+  return { custom: segments }
 }

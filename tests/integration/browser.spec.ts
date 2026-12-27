@@ -1,4 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BrowserRuntime } from '../../src/browser.ts'
@@ -62,6 +64,41 @@ describe('isolated browser runtime', () => {
     controller.abort('test cancellation')
     await expect(runtime.visit(ownerB, workspace.root, 'ppt-output/two.html', controller.signal)).rejects.toMatchObject({ code: 'PPT_ABORTED' })
     expect(resources.state(ownerB)).toBeUndefined()
+  })
+
+  it('blocks WebSocket connections from visited pages', async () => {
+    let upgrades = 0
+    const server = createServer()
+    server.on('upgrade', (_request, socket) => { upgrades += 1; socket.destroy() })
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen)
+      server.listen(0, '127.0.0.1', () => resolveListen())
+    })
+    const { port } = server.address() as AddressInfo
+    try {
+      await writeFile(join(workspace.root, 'ppt-output', 'websocket.html'), `<!doctype html><body>
+        <p id="state">ws-pending</p>
+        <script>
+          const state = document.getElementById('state')
+          try {
+            const socket = new WebSocket('ws://127.0.0.1:${port}/socket')
+            socket.onopen = () => { state.textContent = 'ws-open' }
+            socket.onerror = () => { state.textContent = 'ws-blocked' }
+            socket.onclose = () => { state.textContent = 'ws-blocked' }
+          } catch { state.textContent = 'ws-blocked' }
+        </script></body>`)
+      const owner = { agentId: 'agent-ws', sessionId: 'session-ws' }
+      await runtime.visit(owner, workspace.root, 'ppt-output/websocket.html')
+      let blocked = false
+      for (let attempt = 0; attempt < 20 && !blocked; attempt += 1) {
+        blocked = ((await runtime.find(owner, 'ws-blocked')).elements?.length ?? 0) > 0
+        if (!blocked) await new Promise(resolveWait => setTimeout(resolveWait, 100))
+      }
+      expect(blocked).toBe(true)
+      expect(upgrades).toBe(0)
+    } finally {
+      await new Promise<void>(resolveClose => server.close(() => resolveClose()))
+    }
   })
 
   it('closes popups and cancels downloads without leaving the current page', async () => {

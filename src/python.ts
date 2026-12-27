@@ -43,6 +43,15 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = Object.freeze({
   '.txt': 'text/plain', '.pdf': 'application/pdf',
 })
 
+/**
+ * Directories that never hold generated slide artifacts. Scanning them (node_modules,
+ * virtualenvs, caches) can dwarf the workspace and trip the file-count limit before any
+ * real output is seen, so the before/after diff skips them entirely.
+ */
+const SCAN_SKIP_DIRECTORIES = new Set([
+  '.git', 'node_modules', '.venv', 'venv', '__pycache__', '.pnpm-store', '.cache', '.pytest_cache', '.mypy_cache',
+])
+
 async function snapshotFiles(root: string, signal?: AbortSignal): Promise<Map<string, FileStamp>> {
   const files = new Map<string, FileStamp>()
   const queue = [root]
@@ -51,10 +60,12 @@ async function snapshotFiles(root: string, signal?: AbortSignal): Promise<Map<st
     throwIfAborted(signal)
     const directory = queue.pop()!
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (entry.name === '.git' || entry.isSymbolicLink()) continue
+      if (entry.isSymbolicLink()) continue
       const path = join(directory, entry.name)
-      if (entry.isDirectory()) queue.push(path)
-      else if (entry.isFile()) {
+      if (entry.isDirectory()) {
+        if (SCAN_SKIP_DIRECTORIES.has(entry.name.toLowerCase())) continue
+        queue.push(path)
+      } else if (entry.isFile()) {
         seen += 1
         if (seen > 10_000) throw new PptError('PPT_RESOURCE_LIMIT', 'Python workspace scan exceeds 10000 files')
         const info = await stat(path)
@@ -86,6 +97,9 @@ async function artifactMetadata(workspace: string, path: string): Promise<Python
 }
 
 export class PythonRuntime {
+  /** Successful dependency preflights, keyed by resolved executable and workspace. */
+  private readonly preflightCache = new Map<string, Promise<void>>()
+
   constructor(
     private readonly subprocess: SubprocessRuntime | undefined,
     private readonly sandbox: SandboxProvider | undefined,
@@ -108,25 +122,7 @@ export class PythonRuntime {
     this.resources.open(owner, workspace)
     const resolvedExecutable = await this.subprocess.resolveExecutable(this.executable, undefined, signal)
     const environment = { MPLBACKEND: 'Agg', PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1' }
-    const preflight = await this.sandbox.confine(
-      [resolvedExecutable, '-c', 'import matplotlib, PIL, cv2; matplotlib.use("Agg"); print("ready")'],
-      { mode: 'read-only', workspaceRoot: workspace },
-    )
-    if (preflight.enforcement !== 'full') throw new PptError('PPT_CAPABILITY_UNAVAILABLE', 'Python sandbox enforcement is partial')
-    let dependency
-    try {
-      dependency = await runCollected(this.subprocess, preflight.argv, {
-        cwd, env: environment, signal, timeoutMs: Math.min(timeoutMs, 15_000), maxOutputBytes: 8_192,
-      })
-    } catch (error) {
-      if (signal?.aborted) throwIfAborted(signal)
-      throw asPptError(error, 'PYTHON_DEPENDENCY_MISSING', 'Python dependency preflight failed')
-    }
-    if (dependency.exitCode !== 0) {
-      throw new PptError('PYTHON_DEPENDENCY_MISSING', 'Python requires matplotlib, Pillow, and opencv-python', {
-        details: { stderr: dependency.stderr.slice(0, 2_000), executable: resolvedExecutable },
-      })
-    }
+    await this.awaitPreflight(this.preflightReady(resolvedExecutable, workspace, cwd, environment), signal)
 
     const before = await snapshotFiles(cwd, signal)
     const source = [
@@ -176,6 +172,73 @@ export class PythonRuntime {
       stderr_truncated: result.stderrTruncated || result.stderr.length > DEFAULT_LIMITS.maxPythonOutputChars,
       duration_ms: Date.now() - started,
       artifacts,
+    }
+  }
+
+  /**
+   * Run the dependency import check at most once per executable and workspace. A
+   * successful preflight is cached (including concurrent callers sharing the in-flight
+   * promise); failures are evicted so a fixed environment is detected on the next call.
+   */
+  private preflightReady(executable: string, workspace: string, cwd: string, environment: NodeJS.ProcessEnv): Promise<void> {
+    const key = `${executable}\0${workspace}`
+    const cached = this.preflightCache.get(key)
+    if (cached !== undefined) return cached
+    const pending = this.runDependencyPreflight(executable, workspace, cwd, environment).catch((error: unknown) => {
+      this.preflightCache.delete(key)
+      throw error
+    })
+    this.preflightCache.set(key, pending)
+    return pending
+  }
+
+  private async runDependencyPreflight(
+    executable: string,
+    workspace: string,
+    cwd: string,
+    environment: NodeJS.ProcessEnv,
+  ): Promise<void> {
+    const preflight = await this.sandbox!.confine(
+      [executable, '-c', 'import matplotlib, PIL, cv2; matplotlib.use("Agg"); print("ready")'],
+      { mode: 'read-only', workspaceRoot: workspace },
+    )
+    if (preflight.enforcement !== 'full') throw new PptError('PPT_CAPABILITY_UNAVAILABLE', 'Python sandbox enforcement is partial')
+    let dependency
+    try {
+      dependency = await runCollected(this.subprocess!, preflight.argv, {
+        cwd, env: environment, timeoutMs: 15_000, maxOutputBytes: 8_192,
+      })
+    } catch (error) {
+      throw asPptError(error, 'PYTHON_DEPENDENCY_MISSING', 'Python dependency preflight failed')
+    }
+    if (dependency.exitCode !== 0) {
+      throw new PptError('PYTHON_DEPENDENCY_MISSING', 'Python requires matplotlib, Pillow, and opencv-python', {
+        details: { stderr: dependency.stderr.slice(0, 2_000), executable },
+      })
+    }
+  }
+
+  /** Await a shared preflight without letting one caller's abort cancel it for others. */
+  private async awaitPreflight(pending: Promise<void>, signal?: AbortSignal): Promise<void> {
+    if (signal === undefined) {
+      await pending
+      return
+    }
+    throwIfAborted(signal)
+    let onAbort: (() => void) | undefined
+    try {
+      await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason ?? new PptError('PPT_ABORTED', 'operation aborted'))
+          signal.addEventListener('abort', onAbort, { once: true })
+        }),
+      ])
+    } catch (error) {
+      if (signal.aborted) throwIfAborted(signal)
+      throw error
+    } finally {
+      if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
     }
   }
 }

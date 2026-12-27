@@ -81,6 +81,27 @@ describe('Art Direction diagnostics', () => {
     }
     const error = capture(() => validateArtDirection(broken, 12))
     expect(error.message).toMatch(/; \+\d+ more$/u)
-    expect(error.message.length).toBeLessThan(2_000)
+    expect(error.message.length).toBeLessThan(4_000)
+    // The rendered cap is 20 issues, so the full payload of a dozen broken
+    // slides still truncates, just later than the old eight-issue limit.
+    expect(error.details?.issues?.length).toBeGreaterThan(20)
+  })
+
+  it('renders more than the old eight-issue cap before truncating', () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({
+      ...MINIMAL_ART_DIRECTION.slides[0],
+      page: index + 1,
+      composition: 'not-a-composition',
+      density: 'not-a-density',
+    }))
+    const broken = {
+      ...MINIMAL_ART_DIRECTION,
+      rhythm: { ...MINIMAL_ART_DIRECTION.rhythm, background_sequence: Array.from({ length: 5 }, () => 'base' as const) },
+      slides,
+    }
+    const error = capture(() => validateArtDirection(broken, 5))
+    expect(error.message).not.toMatch(/more$/u)
+    expect(error.message).toContain('slides.4.composition')
+    expect(error.message).toContain('slides.4.density')
   })
 })

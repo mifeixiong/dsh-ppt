@@ -29,6 +29,17 @@ export declare class PythonRuntime {
     private readonly sandbox;
     private readonly resources;
     private readonly executable;
+    /** Successful dependency preflights, keyed by resolved executable and workspace. */
+    private readonly preflightCache;
     constructor(subprocess: SubprocessRuntime | undefined, sandbox: SandboxProvider | undefined, resources: SessionResourceRegistry, executable?: string);
     execute(owner: SessionOwner, workspace: string, input: PythonExecutionInput, signal?: AbortSignal): Promise<PythonExecutionResult>;
+    /**
+     * Run the dependency import check at most once per executable and workspace. A
+     * successful preflight is cached (including concurrent callers sharing the in-flight
+     * promise); failures are evicted so a fixed environment is detected on the next call.
+     */
+    private preflightReady;
+    private runDependencyPreflight;
+    /** Await a shared preflight without letting one caller's abort cancel it for others. */
+    private awaitPreflight;
 }

@@ -1,6 +1,7 @@
 import type { SandboxProvider } from '@deepseek-ai/dsh-sandbox';
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
-import { type DesignFinding } from './art-direction.ts';
+import { z } from 'zod';
+import { type ArtDirection, type DesignFinding } from './art-direction.ts';
 import { PptImageRuntime } from './ppt-image.ts';
 import type { SessionOwner } from './session-resources.ts';
 import { SessionResourceRegistry } from './session-resources.ts';
@@ -73,6 +74,38 @@ export interface VisualReviewDocument {
     }>;
     completed_at?: string;
 }
+/**
+ * The generated checklist holds four base checks, three design probes, and up to 31
+ * art-direction items (summary, per-page items, and a truncation note). The schema
+ * limit leaves headroom for a full 60-slide deck instead of silently clipping items.
+ */
+export declare const VISUAL_REVIEW_CHECKLIST_LIMIT = 120;
+export declare const visualReviewSchema: z.ZodObject<{
+    version: z.ZodLiteral<1>;
+    status: z.ZodEnum<{
+        passed: "passed";
+        failed: "failed";
+        not_available: "not_available";
+        not_performed: "not_performed";
+    }>;
+    checklist: z.ZodArray<z.ZodString>;
+    reviewed_assets: z.ZodArray<z.ZodString>;
+    findings: z.ZodArray<z.ZodObject<{
+        page: z.ZodOptional<z.ZodNumber>;
+        severity: z.ZodEnum<{
+            error: "error";
+            warning: "warning";
+        }>;
+        message: z.ZodString;
+    }, z.core.$strict>>;
+    completed_at: z.ZodOptional<z.ZodISODateTime>;
+}, z.core.$strict>;
+/**
+ * Build the model-review checklist. `artDirectionReviewChecklist` caps its own output,
+ * so when a plan has more pages than the returned items cover, append an explicit note
+ * telling the reviewer how many items were omitted rather than truncating silently.
+ */
+export declare function buildReviewChecklist(designPlan: ArtDirection | undefined): string[];
 export declare function computeOverallStatus(report: Pick<PptQualityReport, 'structural_status' | 'render_status' | 'automatic_visual_status' | 'model_visual_status'>): OverallQualityStatus;
 export declare class QualityRuntime {
     private readonly pptImage;

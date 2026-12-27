@@ -41,7 +41,7 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 - 🧩 **SVG lane: vector art becomes native shapes**: hand `ppt_create` a constrained SVG (`<path>`, `<polygon>`, `<rect rx>`, gradients, dashes, arrowheads, text, images) and every leaf is translated into DrawingML — freeforms become `custGeom`, gradients become in-shape `gradFill`, arrowheads become `headEnd`/`tailEnd`, and text is placed from its authored baseline using real font metrics. No browser, no rasterising, and the result stays editable in PowerPoint. Format, contract and limits: [docs/svg-lane.md](docs/svg-lane.md) (Chinese).
 - 📝 **Truly Native & Editable**: Generates standard `.pptx` files rather than whole-page images. Texts, shapes, and charts can be freely edited and adjusted in Microsoft PowerPoint, Apple Keynote, or WPS.
 - 🎨 **Professional Aesthetics & Layouts**: No more cookie-cutter templates. AI intelligently tailors color schemes, typography hierarchies, and page compositions for a polished business look.
-- 🎭 **12 Built-in Themes**: Each theme is a verified design recipe — colours drawn from IBM Carbon, Tailwind, Radix and Microsoft Fluent 2, gradients adapted from curated Color Hunt and uiGradients palettes, fonts restricted to families this machine really renders, plus motion rhythm, type treatment, signature device, anti-patterns and per-page layout notes. A library of 15 generative SVG motifs (concentric circles, halftone, HUD, tick circle, barcode, waves, dot matrix, polygon mesh, contours, wireframe globe, rays and more) renders in the theme palette on demand. Pick one with `ppt_themes`; every palette and gradient is checked against WCAG AA (≥4.5:1) by machine, and the page ground (including native gradients) survives into the PPTX.
+- 🎭 **12 Built-in Themes**: Each theme is a verified design recipe — colours drawn from IBM Carbon, Tailwind, Radix and Microsoft Fluent 2, gradients adapted from curated Color Hunt and uiGradients palettes, font roles drawn from the plugin's approved registry with the final fonts resolved or deterministically substituted by `ppt_outline` against what is installed on this machine, plus motion rhythm, type treatment, signature device, anti-patterns and per-page layout notes. A library of 15 generative SVG motifs (concentric circles, halftone, HUD, tick circle, barcode, waves, dot matrix, polygon mesh, contours, wireframe globe, rays and more) renders in the theme palette on demand. Pick one with `ppt_themes`; every palette and gradient is checked against WCAG AA (≥4.5:1) by machine, and the page ground (including native gradients) survives into the PPTX.
 - 📈 **Smart Charts & Curated Visuals**: Automatically searches for royalty-free commercial images and plots high-resolution data charts using Python, replacing walls of text with engaging visuals.
 - 👁️ **AI Closed-Loop Visual Review**: The AI renders and visually inspects the generated PPT, proactively detecting and fixing text overflows, overlapping elements, or layout flaws.
 - ⚖️ **Refactoring UI Law Engine**: nine machine-checkable rules drawn from *Refactoring UI*'s hierarchy, colour and typography laws and calibrated for slides (seven map straight to book rules; the type-size and font-family ceilings are plugin conventions) — three text colours, no grey on a coloured field, 4.5:1 / 3:1 contrast, measure, line-height, weight floor, size and family ceilings, and all-caps tracking, measured on every re-rendered page. `html_create` returns `RUI_*` diagnostics in `design_findings` / `warnings` and writes them to `design-validation.json`; three judgement items stay with the AI visual review. Rules, thresholds and review probes: [design-rules.md](docs/design-rules.md) (the document is in Chinese).
@@ -53,7 +53,7 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 
 ### 1. Prerequisites
 
-- **DeepSeek Harness 0.4.0-alpha.1 or newer within 0.4.x** (this plugin declares `engines.dsh` as `^0.4.0-alpha.1`; a runtime outside that range refuses to load it; 0.2/0.3 are no longer supported)
+- **DeepSeek Harness 0.4.0-alpha.1 or newer within 0.4.x** (this plugin declares `engines.dsh` as `^0.4.0-alpha.1`. DSH evaluates it with `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`: every 0.4.x version from `0.4.0-alpha.1` up to, but not including, `0.5.0-0` satisfies it — including 0.4.x alpha/beta/rc prereleases and stable releases. `0.5.0` and later prereleases such as `0.5.0-alpha.1`, versions below `0.4.0-alpha.1`, and 0.2/0.3 do not. A mismatched runtime refuses to load the plugin unless the profile grants an exact-version exemption with `dsh plugin allow-version` — an exemption means accepting the risk of crashes or data loss)
 - Any of the following office software installed locally (for high-fidelity rendering and visual review):
   - **macOS**: Keynote or Microsoft PowerPoint
   - **Windows**: Microsoft PowerPoint
@@ -86,6 +86,10 @@ Generate a full deck directly with a single command:
 dsh --profile headless "Create a 6-page AI project quarterly review and roadmap deck for management"
 ```
 
+#### Headless behaviour
+
+`dsh --profile headless "..."` keeps DSH's stock headless runner: stdin tasks, `--json`, `--session-id`, `--permission-mode` / `--approval-policy`, `--add-dir`, output, and exit codes all belong to it; this plugin no longer replaces or takes over any of them. A headless session is not composed through the preset registry (DSH 0.4's stock runner creates its Agent without an agent preset and refuses to adopt a Session that records one); headless-only host-plane rows in `cordis.patch.yml` supply the same tool surface — persona, `ask_user_question`, the `ppt-tools` row, and the `tool-todo` / `tool-web` config. The `@mifeixiong/dsh-ppt/headless` bridge listens on `agent/created` (skipping subagents): it mounts `ppt-tools` in each top-level Agent's scope, then verifies the visible surface (`PPT_MODE_TOOL_NAMES` plus the host PTC transport `run_code`; `web_search` is treated as route-gated and may be absent). A mismatch raises `PPT_CAPABILITY_UNAVAILABLE`, which the stock runner reports through its failure path and exits with code 1. The Session records no `agent-preset/selected`, so `--session-id` can resume a headless-created Session. Web keeps its own preset registry and `standard` default, with the PPT preset selectable as usual. Headless exposes the 23 core tools and no Office document lane.
+
 #### Generation path: design, export, review
 - **Default (HTML):** use `ppt_outline`, author the slides, run `html_create`, and export with `ppt_create(html_path, ...)`. For long decks, pass a `draft_path` to validate an HTML draft written in the artifact directory.
 - **Vector design (SVG):** author a constrained SVG and pass `svg_path` instead. The outline alone is not a design source.
@@ -99,11 +103,11 @@ The plugin runs inside the DSH host process. Generation, re-rendering, and quali
 
 | Item | Requirement | Notes |
 | :--- | :--- | :--- |
-| DeepSeek Harness | `0.4.0-alpha.1` (0.4.x) | Compatibility is decided by `engines.dsh: ^0.4.0-alpha.1`; the plugin also declares 20 `@deepseek-ai/*` peer dependencies (19 DSH packages at `^0.4.0-alpha.1` plus `@deepseek-ai/cordis` at `^4.2.2-alpha.3`). A mismatched runtime refuses to load the plugin, so neither PPT mode nor its 22 core tools get mounted |
-| Node.js | `>= 20.19.0` | Declared by `engines.node` in `package.json` |
+| DeepSeek Harness | `0.4.0-alpha.1` (0.4.x) | Compatibility is decided by `engines.dsh: ^0.4.0-alpha.1`, which DSH evaluates with `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`: it covers every 0.4.x from `0.4.0-alpha.1` up to, but not including, `0.5.0-0` (including 0.4.x alpha/beta/rc prereleases and stable releases) and excludes `0.5.0` and later prereleases or older versions. When `engines.dsh` is present DSH uses it alone and ignores peer ranges; a mismatch refuses to load the plugin (an exact-version exemption can be granted with `dsh plugin allow-version`), so neither PPT mode nor its 23 core tools get mounted. The plugin also declares 20 `@deepseek-ai/*` peer dependencies (19 DSH packages at `^0.4.0-alpha.1` plus `@deepseek-ai/cordis` at `^4.2.2-alpha.3`) and the required peer `sharp ^0.35.3` |
+| Node.js | `^24.22.3` or `>= 26.13.1` | Required by the DSH 0.4 host and declared in `engines.node` in `package.json` |
 | Operating system | Windows / macOS / Linux | `os` in `package.json` lists only `win32`, `darwin`, and `linux`. Any other platform fails at load time with `PPT_PLATFORM_UNSUPPORTED` |
 | Chromium-based browser | Chrome, Chromium, or Edge installed locally | Used for HTML validation rendering, `browser_visit`, and HTML preview screenshots. `playwright install` is not needed: the plugin probes for a local executable and then launches it explicitly via `chromium.launch({ executablePath })` |
-| `sharp` | Required, but declared optional (see below) | Image metadata validation, re-render normalisation, and contact-sheet compositing |
+| `sharp` | Required (`peerDependencies`, see below) | Image metadata validation, re-render normalisation, and contact-sheet compositing |
 
 Runtime npm dependencies:
 
@@ -119,13 +123,13 @@ Runtime npm dependencies:
 
 Every dependency except `happy-dom` is imported statically at module top level. That makes them **load-time hard dependencies**: if any one is missing, the whole plugin fails to load rather than degrading a single tool.
 
-### Optional (capability add-ons)
+`sharp` is a **required peer dependency**: `package.json` declares it under `peerDependencies` (`^0.35.3`), not under `dependencies`, and carries no `optional` flag — the native copy comes from the DSH host, and the plugin reuses that host singleton. `src/image-search.ts`, `src/python.ts`, `src/ppt-image.ts`, and `src/quality.ts` each do a top-level static `import sharp from 'sharp'` with no try/catch, so a missing `sharp` fails the whole plugin to load; package managers also report the missing peer at install time.
 
-**`sharp`: declared optional, actually required.** `package.json` lists it under `peerDependencies` and marks it `optional: true` in `peerDependenciesMeta`, yet `src/image-search.ts`, `src/python.ts`, `src/ppt-image.ts`, and `src/quality.ts` each do a top-level `import sharp from 'sharp'` with no try/catch. A missing `sharp` therefore fails the entire plugin to load — the declaration and the code disagree. **Treat it as a required dependency.**
+### Optional (capability add-ons)
 
 **A PPT renderer.** Without one you still get a PPTX, but you lose every per-page re-render and all visual quality evidence; `ppt_image` reports `not_available`. Candidates and fallback order are in the next section.
 
-**A Python analysis runtime.** Only `python_execute` needs it, for data charts and image processing. The executable defaults to `python` on Windows and `python3` on macOS and Linux, and can be overridden with the `pythonExecutable` option. `matplotlib`, `Pillow`, and `opencv-python` must already be installed: every execution runs an `import matplotlib, PIL, cv2` pre-flight first and fails with `PYTHON_DEPENDENCY_MISSING` otherwise. The environment is pinned to `MPLBACKEND=Agg`, so nothing opens a window.
+**A Python analysis runtime.** Only the `python` tool needs it, for data charts and image processing. The executable defaults to `python` on Windows and `python3` on macOS and Linux, and can be overridden with the `pythonExecutable` option. `matplotlib`, `Pillow`, and `opencv-python` must already be installed: the first execution for a given executable and workspace runs an `import matplotlib, PIL, cv2` pre-flight (a success is cached, a failure is not, so the next call retries) and fails with `PYTHON_DEPENDENCY_MISSING` otherwise. The environment is pinned to `MPLBACKEND=Agg`, so nothing opens a window.
 
 ### External programs and fallback order
 
@@ -139,7 +143,7 @@ Every dependency except `happy-dom` is imported statically at module top level. 
 | `screencapture` | macOS PowerPoint fallback: screenshots the slideshow window | — | `/usr/sbin/screencapture` | — | The macOS `powerpoint` backend is unavailable |
 | LibreOffice (`soffice`) | First step of the cross-platform re-render: PPTX to PDF | `soffice.exe`, `soffice`, and `LibreOffice\program\soffice.exe` under `%ProgramFiles%`, `%ProgramFiles(x86)%`, and `%LOCALAPPDATA%` | `soffice`, `/Applications/LibreOffice.app/Contents/MacOS/soffice` | `soffice`, `libreoffice`, `/usr/bin/soffice`, `/usr/bin/libreoffice` | The LibreOffice backend is unavailable |
 | Poppler (`pdftoppm`) | Second step of the re-render: PDF to PNG | `pdftoppm.exe`, `pdftoppm` | `pdftoppm` | `pdftoppm` | **The whole LibreOffice backend is unavailable**: `soffice` and `pdftoppm` must both be present |
-| Python | Data charts and image processing | `python` | `python3` | `python3` | `python_execute` throws `PYTHON_DEPENDENCY_MISSING` |
+| Python | Data charts and image processing | `python` | `python3` | `python3` | the `python` tool throws `PYTHON_DEPENDENCY_MISSING` |
 
 Browser probing order: the `browserExecutable` option → the browser path `playwright-core` records → the system candidates listed above.
 
@@ -150,6 +154,8 @@ Re-render order with `backend=auto`:
 - **Linux**: `libreoffice` only
 
 When no candidate is available the plugin does **not** throw: `ppt_image` returns `not_available`, the quality report sets `render_status: not_available` and appends a `RENDERER_NOT_AVAILABLE` warning, and the automatic visual layer becomes `not_available` too. In other words, a deck is still produced without a renderer — just with no per-page rendering evidence.
+
+The `ppt_image` `backend` enum is trimmed to the current platform (Linux, for example, only offers `libreoffice` / `auto`). The plugin asks the user for approval through `tools/pre-execute` only when the call would actually launch a native application (Keynote or PowerPoint, and only when that application exists on this machine); LibreOffice renders headless inside the sandbox and triggers no such approval.
 
 ### Network and privacy
 
@@ -162,7 +168,7 @@ There are exactly two outbound paths:
 
 Request limits for `image_search`: a 15-second timeout, `redirect: 'error'` (redirects are never followed), a 2 MiB per-response cap, and a 10-minute per-query result cache. Degraded results are not cached, so the next call genuinely retries the providers.
 
-`browser_visit` and the candidate image URLs of `image_search` share one SSRF guard: only `http` and `https` are allowed; URLs carrying a username or password are rejected; only ports 80 and 443 are allowed; `localhost`, `*.localhost`, `*.local`, and `*.internal` are rejected; and every resolved address is checked, so loopback, private ranges, link-local ranges (including the cloud metadata address), CGNAT, multicast, and reserved space are all refused. Every request inside a browser context passes through the same interception route and is aborted on a hit.
+`browser_visit` and the candidate image URLs of `image_search` share one SSRF guard: only `http` and `https` are allowed; URLs carrying a username or password are rejected; only ports 80 and 443 are allowed; `localhost`, `*.localhost`, `*.local`, and `*.internal` are rejected; and every resolved address is checked, so loopback, private ranges, link-local ranges (including the cloud metadata address), CGNAT, multicast, and reserved space are all refused (IPv4 and IPv6, including IPv4-mapped/compatible, NAT64, and 6to4 embedded forms). Every request inside a browser context passes through the same interception route and is aborted on a hit; WebSocket connections (`ws://` / `wss://`) are blocked and closed as well.
 
 Nothing on the HTML side links out: `html_create` rejects non-local resource references and any CSS containing remote, data, or file resources, and `dsh-tool-web` has `fetch` disabled in PPT mode so the tool only searches.
 
@@ -289,6 +295,8 @@ ppt_themes(theme_id="carbon-blueprint", motif_id="square-grid")  # render a moti
 ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 ```
 
+A call with `theme_id` returns only that theme's full recipe (`theme`, plus optional `pages` / `motif`) and no longer carries the full `themes` catalogue; only a call without `theme_id` lists the catalogue. `motif_id` and `page_types` cannot be combined.
+
 ### Generative decoration motifs
 
 Decoration is no longer limited to circles, lines and rectangles. `ppt_themes(theme_id, motif_id=...)` renders 15 self-contained SVG families in the theme palette and returns `svg_base` (light group) and `svg_inverse` (inverted group):
@@ -353,9 +361,9 @@ The generator follows the timelines PowerPoint actually writes rather than the p
 `ppt_fonts` has two scopes:
 
 - `scope=registry` (the default): the plugin's curated table of recommended families with deterministic per-role recommendations.
-- `scope=installed`: **every font face installed on this machine**, each with its PANOSE, pitch/family byte, charset, weight, glyph count, Latin and CJK coverage, and the font's own embedding permission bits (`fs_type` / `embeddable`).
+- `scope=installed`: **every font face installed on this machine**, each with its PANOSE, pitch/family byte, charset, weight, glyph count, Latin and CJK coverage (CJK coverage is counted over U+3400–U+9FFF), and the font's own embedding permission bits (`fs_type` / `embeddable`). A single call returns at most 200 faces by default; raise `limit` to 2000, and a truncated list comes back with `warnings`.
 
-`ppt_outline`'s `title_font` / `body_font` are consequently no longer restricted to the built-in table: **any family installed on this machine can be named directly**. The plugin scans the system font directories — reading every font file — only when a named family is missing from the table, so the common path costs nothing extra.
+`ppt_outline`'s `title_font` / `body_font` are consequently no longer restricted to the built-in table: **any family installed on this machine can be named directly** (by family name, PostScript name, or weight/style suffix; the plugin scans the system font directories and reads the font files only when a requested family is missing from the table, so the common path costs nothing extra). `html_create` likewise accepts families from the registry or installed on this machine; if the primary font declared by the HTML is not installed, it throws `PPT_DEPENDENCY_MISSING`.
 
 To install a font file sitting on disk into the current user's font directory, so the deck can then reference it:
 
@@ -366,6 +374,8 @@ To install a font file sitting on disk into the current user's font directory, s
 - Installation is **per-user** and never needs administrator rights: Windows writes to `%LOCALAPPDATA%\Microsoft\Windows\Fonts` and registers the face under `HKCU`; macOS writes to `~/Library/Fonts`; Linux writes to `~/.local/share/fonts` and refreshes `fc-cache` on a best-effort basis.
 - Run with `dry_run: true` first to see the target path and family name without writing anything.
 - The result carries an `uninstall_hint` for manual removal.
+
+`ppt_fonts` is read-only by default; it writes only when `install_path` is supplied without `dry_run: true` (on Windows it also writes the `HKCU` registry). `install_path` accepts a workspace-relative path, or an absolute path that resolves inside the workspace (paths outside the workspace are rejected), to a `.ttf` / `.otf` / `.ttc` file; the result is returned in the `installed_font` field.
 
 On embedding a font **inside the PPTX file itself**: PowerPoint's native font part (`ppt/fonts/*.fntdata`) is an EOT container holding MicroType Express compressed TrueType data, and this plugin does not generate that format. When fidelity has to survive a machine change, install the font on the target machine with `ppt_fonts`, or ship the font file alongside the artifact and install it there.
 
@@ -386,6 +396,7 @@ update outline and page 3 in the design source -> validate -> ppt_update(pages=[
 | `ppt/slides/slideN.xml` | replaced with the new page |
 | `ppt/slides/_rels/slideN.xml.rels` | replaced, image references re-pointed |
 | `ppt/notesSlides/notesSlideN.xml` | replaced (notes travel with their page) |
+| `ppt/notesSlides/_rels/notesSlideN.xml.rels` | replaced, media references in the notes page re-pointed too |
 | `ppt/media/*` | new images admitted by content hash; images nothing references any more are pruned |
 | every other part | **byte-identical** — untouched pages, master, themes, and your own PowerPoint edits |
 
@@ -396,6 +407,8 @@ Three boundaries:
 1. **Page counts cannot change in place.** When the outline and the deck disagree, the whole deck is rebuilt, `mode=full` says so, and `warnings` explains it (inserting or deleting a page is a reflow, not a revision).
 2. **Use the original design source.** Revalidate revised HTML with `html_create`, or pass the revised `svg_path`. Legacy outline-only decks need a design source before updating.
 3. After a revision `report.json` describes the revised package structure. Render and review it again before finalizing; old evidence does not verify changed bytes.
+
+If the spliced package fails structural validation, `ppt_update` refuses that patch and falls back to a full rebuild (`mode=full`), explaining why in `warnings` — the caller still receives a valid PPTX instead of a hard failure.
 
 ## Office document lane: ship the attachments with the deck
 
@@ -422,7 +435,7 @@ Why the two halves were not joined before this change depended on **composition 
 
 Both symptoms are gone once the lane is part of the allowed surface.
 
-Enable it by adding `dsh-office-tools` to the profile's `dsh.profile.bundles` (for example `github:kw78/dsh-office-tools`). Its own **`enablePptTools` must stay `true`**: `ppt_read` and `ppt_create` come from one registration call, so turning it off removes `ppt_read` as well and the lane becomes `partial (6/7)`. The office plugin's README suggests setting it to `false` to coexist with a dedicated presentation plugin — that advice predates scoped shadowing and is unnecessary with this plugin on DSH 0.2.
+Enable it by adding `dsh-office-tools` to the profile's `dsh.profile.bundles` (for example `github:kw78/dsh-office-tools`). Its own **`enablePptTools` must stay `true`**: `ppt_read` and `ppt_create` come from one registration call, so turning it off removes `ppt_read` as well and the lane becomes `partial (6/7)`. The office plugin's README suggests setting it to `false` to coexist with a dedicated presentation plugin — that advice predates scoped shadowing and is unnecessary with this plugin on DSH 0.4.
 
 Without it (headless mounts dsh-ppt only) there is no document lane: startup diagnostics read `office document lane not mounted (no dsh-office-tools in this composition)` and stay `ready`. A half-mounted lane reads `partial (n/7; missing …)`, turns the `tools` check into `degraded`, and names the missing tools in the log.
 
@@ -452,7 +465,7 @@ Each completed task creates a standalone folder inside `ppt-output/`:
 
 ## Multi-Agent Workflow
 
-A deck can also be produced by several agents working in parallel: one scouting images, one gathering source material, one authoring the frame (outline + Art Direction), and a lead agent that integrates, verifies, and delivers the PPTX. The plugin supplies a fixed 22-tool core (plus the 7-tool Office document lane when the host mounts `dsh-office-tools`) and a strictly validated artifact contract; the split itself is arranged at the session layer.
+A deck can also be produced by several agents working in parallel: one scouting images, one gathering source material, one authoring the frame (outline + Art Direction), and a lead agent that integrates, verifies, and delivers the PPTX. The plugin supplies a fixed 23-tool core (plus the 7-tool Office document lane when the host mounts `dsh-office-tools`) and a strictly validated artifact contract; the split itself is arranged at the session layer. The PPT-mode tool surface is locked down: inherited tools outside the allowed surface are denied, and foreign tools mounted later by other plugins are dynamically denied during the audit with a warning (`run_code` is the host's PTC transport and is outside that audit); the Office document lane is the only optional allowed surface.
 
 - 🔍 **Image scout**: writes image candidates into a candidate pool only, never into the artifact directory. Searching and freezing are separate steps — freezing belongs to the lead agent.
 - 📚 **Research agent**: writes sourced notes and structured data points only.
@@ -465,7 +478,7 @@ Roles, inputs and outputs, write boundaries (who writes `outline.json`, who writ
 
 <details>
 <summary><b>Q: Will the generated PPT have missing fonts or broken layouts in Office / WPS?</b></summary>
-No. The system incorporates multi-platform fallback font strategies (prioritizing common fonts like Segoe UI, Helvetica, PingFang, and Source Han), ensuring consistent and aesthetic typography across devices.
+The plugin only uses fonts installed on the current machine (registry recommendations plus the installed inventory) and performs deterministic substitution and validation in `ppt_outline` / `html_create` against what is actually installed — but it **does not embed fonts in the PPTX**. Opening the deck on a machine without those fonts makes PowerPoint / Keynote / WPS substitute their own, so the layout may shift. For cross-machine fidelity, install the font on the target machine with `ppt_fonts(install_path=...)`, or ship the font file alongside the deck and install it there.
 </details>
 
 <details>
@@ -493,7 +506,7 @@ This plugin is not built from scratch. The table below lists only the third-part
 | [fontkit](https://github.com/foliojs/fontkit) | `2.0.4` | Enumerating installed fonts, PANOSE / spacing class / embedding-permission parsing |
 | [happy-dom](https://github.com/capricorn86/happy-dom) | `20.0.11` | DOM used to validate HTML slides; imported on demand so host startup stays light |
 | [playwright-core](https://github.com/microsoft/playwright) | `1.62.1` | Read-only research pages: visit / click / scroll and screenshot |
-| [sharp](https://github.com/lovell/sharp) | `^0.35.3` (optional peer, uses the DSH host singleton) | Image processing and normalisation |
+| [sharp](https://github.com/lovell/sharp) | `^0.35.3` (required peer, uses the DSH host singleton) | Image processing and normalisation |
 | [zod](https://github.com/colinhacks/zod) / [schemastery](https://github.com/shigma/schemastery) | `4.4.3` / `3.18.0` | Schema validation for artifact contracts and plugin config |
 
 > Each dependency keeps its own licence (PptxGenJS / fflate / fontkit / happy-dom / zod are MIT; playwright and sharp are Apache-2.0). This repository does not copy or redistribute their source; it only depends on them.
@@ -517,6 +530,21 @@ This plugin is not built from scratch. The table below lists only the third-part
 ### Host SDK
 
 The `@deepseek-ai/*` packages (`cordis`, `dsh-agent-preset-registry`, `dsh-agent-preset`, `dsh-sandbox`, `dsh-subprocess`, `dsh-tools`, `dsh-tool-registry-native`, …) are the DeepSeek Harness host contract. They are declared as `peerDependencies` (DSH packages at `^0.4.0-alpha.1`, `@deepseek-ai/cordis` at `^4.2.2-alpha.3`) and are not shipped with this plugin; compatibility is decided by `engines.dsh` (`^0.4.0-alpha.1`).
+
+## Development and testing
+
+```bash
+pnpm install
+pnpm run typecheck        # tsc --noEmit
+pnpm run test:unit        # the default pnpm test does the same: tests/unit and tests/contract only
+pnpm run test:integration # real subprocesses, browsers, OOXML and renderers (depends on the local machine)
+pnpm run build            # produces lib/ (committed so git installs need no build step)
+pnpm run test:e2e         # smoke tests against the built lib/ plus a real DSH launcher bundle composition (build first)
+pnpm run test:all         # every suite (unit + contract + integration + e2e)
+pnpm run pack:check       # npm pack --dry-run; confirms the docs/ and assets/ linked from the READMEs ship
+```
+
+CI (`.github/workflows/ci.yml`) runs typecheck → `test:unit` → build → checks that `lib/` matches a fresh build → `test:e2e` → `pack:check`. If you change `src/`, run `pnpm run build` and commit `lib/` as well, or the `git status --porcelain -- lib` check fails.
 
 ## License
 
