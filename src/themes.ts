@@ -631,7 +631,7 @@ export function themeFindingsForPlan(theme: PptTheme, plan: ArtDirection): Theme
 }
 
 /**
- * Twelve built-in themes. Every palette clears WCAG AA (4.5:1) for body text
+ * Thirteen built-in themes. Every palette clears WCAG AA (4.5:1) for body text
  * against every background and surface it defines, and for the accent as well,
  * because the accent carries emphasis text and not only rules. Every permitted
  * gradient stop clears the same bar against the text of its tonal group. The
@@ -639,7 +639,7 @@ export function themeFindingsForPlan(theme: PptTheme, plan: ArtDirection): Theme
  * uiGradients; the typography is restricted to families this build can render
  * (see FONT_REGISTRY).
  *
- * The recipes were art-directed as a collection rather than twelve one-off
+ * The recipes were art-directed as a collection rather than thirteen one-off
  * skins: one type voice, one signature move and one colour story per theme, with
  * the decoration vocabulary written as executable CSS moves so the HTML pass can
  * follow it instead of inventing a new look.
@@ -1483,6 +1483,73 @@ export const PPT_THEMES: readonly PptTheme[] = [
       quote: 'A 44px stakeholder line centred between 1px rules above and below, attribution at 16px.',
       'full-bleed': 'Inverse forest #14200F field with a 240px year numeral at 6% white and a 44px section title.',
       closing: 'Flat sage field, 56px ask, the year at 16px in tracking and one 1px rule; no gradient.',
+    },
+  },
+  {
+    id: 'techwear-signal',
+    name: '机能信号',
+    concept: 'Industrial techwear poster',
+    audience_effect: 'The room reads a hard-edged industrial poster: three stacked layers, one yellow signal, and no ornament that does not carry information',
+    scenes: ['潮流新品发布', '品牌视觉提案', '活动主视觉', '机能产品介绍'],
+    palette_source: 'Industrial graphic / techwear poster reference: warning yellow #F5D400, ink black #0A0A0A and paper white #F2F0E8; flat colours only, no gradient',
+    palette: {
+      background: ['#F2F0E8', '#0A0A0A'],
+      surface: ['#F5D400', '#1B1B1B'],
+      accent: '#111111',
+      accent_inverted: '#F5D400',
+      text: ['#111111', '#F2F0E8'],
+    },
+    typography: {
+      display: { family: 'Microsoft YaHei', weight: 900 },
+      body: { family: 'Microsoft YaHei', weight: 400 },
+      latin: { family: 'Arial', weight: 900 },
+      code: { family: 'DejaVu Sans', weight: 400 },
+    },
+    type_treatment: {
+      display_tracking: '-0.04em',
+      label_tracking: '0.18em',
+      body_tracking: '0.01em',
+      label_case: 'upper',
+      numerals: 'tabular',
+      measure: '28-36 CJK characters per line; body copy stays a short 2-4 line block',
+    },
+    poster_moves: [
+      'Poster A — cropped mega type: a 240px index numeral or headline bled off the top or right edge by 15%, with a 12px coordinate label pinned to its baseline.',
+      'Poster B — yellow slab collage: a 72px title stacked over a 45%-width signal-yellow block and a halftone photo strip, the block offset 24px down-left.',
+      'Poster C — barcode footer: a 160px figure top-left, three 12px coordinate labels down the right edge, and a barcode strip along the bottom 72px.',
+      'Poster D — stencil stack: three lines of 64-96px type overlapping a square-grid field and a checkerboard band, with one arrow pointing into the number.',
+    ],
+    motifs: ['halftone-dots', 'square-grid', 'barcode', 'dot-matrix'],
+    signature: '三层叠印：L1 纸白底 + 1px 网格与定位十字；L2 信号黄块面 + 黄黑双色调照片与半调/棋盘格条带；L3 裁切超大标题、240px 索引数字、12-16px 坐标微标签、箭头与条码。',
+    composition_cycle: ['hero', 'editorial-split', 'asymmetric-split', 'process', 'layered', 'data-focus', 'quote', 'full-bleed', 'closing'],
+    background_cycle: ['base', 'base', 'inverse', 'base', 'base', 'base', 'inverse', 'base', 'inverse', 'base', 'accent'],
+    rhythm_limits: { max_grouped_frame_slides: 2, max_same_composition_run: 1 },
+    decoration: [
+      'L1 底层：纸白 #F2F0E8 或墨黑 #0A0A0A 底，80px 一格 1px 网格线（浅底 rgba(17,17,17,0.10)，深底 rgba(242,240,232,0.12)），四角 12px 定位十字与页边刻度，全部压在内容层之下。',
+      'L2 中层：信号黄 #F5D400 直角块面（无圆角、无阴影）承载标题或关键数字，最多占页宽 55%；照片做黄黑双色调或高对比黑白，边缘贴 8px 半调网点或 24px 棋盘格条带。',
+      'L3 前层：64-120px 微软雅黑 900 超大标题，字距 -0.04em，允许裁切出页；240px 索引数字置左上或右侧（opacity 0.12-1）；12-16px 坐标微标签（如 "SEC.02 / 34.05N 118.24W"）只贴页边；箭头与条码条收尾。',
+      '色彩纪律：纸白与墨黑压底，信号黄只做块面与反色强调，正文与微标签始终用墨黑或纸白；每页信号黄块面不超过两块。',
+      '页脚：左下 12px 坐标标签，右下 12px 页码；条码条只出现在页脚或侧边栏，高度不超过 120px。',
+    ],
+    avoid: [
+      'No Swiss International Style minimalism: keep the grid, halftone, collage and high-contrast slabs; do not turn this into a clean white poster.',
+      'No rounded cards, soft shadows, glassmorphism or colour gradients; every slab is square-cornered and flat.',
+      'No extra hues or pastel tints: only paper white, ink black, signal yellow and their opacities.',
+      'No halftone or checkerboard behind body copy; textures hug edges, slabs and photo bands only.',
+      'No more than two 240px-class numerals on one page, and never overlap a mega title with a micro-label.',
+    ],
+    image_treatment: 'Photos as yellow-black duotone (#F5D400 / #0A0A0A) or hard-contrast black and white, hard-cropped square corners, with an 8px halftone dot field or checkerboard band. Body copy never sits on a photo; use an 85% ink or paper scrim.',
+    gradients: [],
+    layout_notes: {
+      hero: 'L1 纸白底 + 1px 网格与四角定位十字；L2 左侧 45% 信号黄块面压一张半调双色调照片；L3 120px 裁切标题压块面左上，右侧 240px 索引数字，页脚条码。',
+      'editorial-split': 'L1 网格底线；L2 右栏 40% 信号黄块面放三条证据，下沿贴棋盘格条；L3 左栏 56px 标题 + 12px 坐标标签，正文墨黑 20px。',
+      'asymmetric-split': 'L1 网格 + 右侧 1px 刻度尺；L2 窄栏信号黄块面只放一个 96px 数字；L3 宽栏 64px 标题与 16px 微标签，对比行共享基线。',
+      process: 'L1 纸白底 + 水平 1px 导轨；L2 四个直角步骤块，当前步用信号黄 #F5D400 块面，其余纸白描边；L3 32px 序号、20px 步骤名与 12px 坐标标签。',
+      layered: 'L1 网格底；L2 三张直角纸白/墨黑块面错位 24px 叠放，最上层为信号黄块面；L3 每张块面一个 48px 标题与 12px 编号，边缘用半调条带收口。',
+      'data-focus': 'L1 纸白底 + 网格；L2 顶部信号黄通栏条放核心数字；L3 左侧 96px 指标 + 右侧三行数据表（1px 行线、tabular 数字），页脚条码。',
+      quote: 'L1 墨黑底 + 低透明网格与定位十字；L2 左上 160px 信号黄引号块面或半调条带；L3 56px 纸白引文 + 16px 黄色署名与 12px 坐标标签。',
+      'full-bleed': 'L1 墨黑整版底 + 1px 网格；L2 一张满版黄黑双色调照片或信号黄斜切块面；L3 240px 纸白/黄色章节数字压照片边缘，44px 标题底部左对齐。',
+      closing: 'L1 墨黑 #111111 底 + 低透明网格；L2 底部 45% 信号黄块面；L3 56px 纸白行动号召、16px 黄色日期与页脚条码，无照片。',
     },
   },
 ]

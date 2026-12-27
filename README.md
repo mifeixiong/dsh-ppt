@@ -42,7 +42,7 @@
 - ✏️ **改稿只改当页**：`ppt_update(pages=[...])` 只重排你改过的那几页，把它们的 OOXML 拼回原文件——其余页字节不动，包括你在 PowerPoint 里手改过的页。证据落在 `deck-patch.json`（逐页改前/改后哈希、媒体增删）。页数增减才退回整份重建，并在结果里标 `mode=full`。
 - 📄 **与 `dsh-office-tools` 合成的文档车道**：PPT 模式不只出稿——宿主挂了 office bundle 时，同一会话里还多出 7 项文档工具：`word_*` 写讲稿与评审意见，`excel_*` 写数据表与口径对照，`ppt_read` 读既有 PPTX 的段落/表格/备注/元素几何。出稿仍只有一条路径（`ppt_create` 在预设作用域里遮蔽 office 的同名写入器）。见 [Office 文档车道](#office-文档车道和-ppt-一起交付附件)。
 - 🎨 **专业级版式与审美**：告别套路化模板，AI 根据主题内容智能定制色彩搭配、字体层级与页面构图，呈现高级商务质感。
-- 🎭 **12 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体角色取自插件批准注册表，最终字体由 `ppt_outline` 按本机已安装字体确定性解析或替换，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 15 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线等）可按主题配色现取现用。调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
+- 🎭 **13 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体角色取自插件批准注册表，最终字体由 `ppt_outline` 按本机已安装字体确定性解析或替换，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 15 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线等）可按主题配色现取现用。其中机能信号（`techwear-signal`）以纸白网格为底层、信号黄块面与黄黑双色调照片为中层、裁切超大标题与坐标微标签为前层，三层叠印；调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
 - 📈 **智能图表与精选配图**：自动搜索合规免版权商业配图，并根据数据自动绘制高品质图表，告别枯燥的大段纯文本。
 - 👁️ **AI 视觉闭环审稿**：AI 会把做好的 PPT 真正“渲染并审阅一遍”，自动发现并纠正文字溢出、重叠与排版瑕疵，确保出片品质。
 - ⚖️ **Refactoring UI 设计法则引擎**：以《Refactoring UI》的层级、色彩与排印法则为底、按幻灯片场景校准出的 9 条可机器判定规则（7 条直接对应书中条款，字号上限与字族上限 2 条是插件约定）——三级文字色、彩色底上不用灰字、4.5:1 / 3:1 对比度、每行字数、行高、字重下限、字号与字族上限、全大写标签字距，全部对逐页回渲结果实算。`html_create` 返回 `RUI_*` 诊断并写入 `design-validation.json`，另有 3 条判断项交给 AI 审稿；完整规则、阈值与审稿项见 [设计法则层](docs/design-rules.md)。
@@ -255,7 +255,7 @@ node --input-type=module -e "import('sharp').then(() => console.log('sharp ok'))
 
 ## 内置主题库
 
-插件内置 12 套设计主题。主题不是套壳模板，而是**一份可校验的设计配方**：配色、四个字体角色及其排印规则、逐页版式倾向、节奏限制、签名手法、禁用习惯，以及这套主题允许的装饰与渐变。它给 Art Direction 一个经过验证的起点，而不是替 AI 做设计——`concept`、`audience_effect`、每页的 `job` 与 `takeaway` 仍然由当前 Agent 按实际内容写。
+插件内置 13 套设计主题。主题不是套壳模板，而是**一份可校验的设计配方**：配色、四个字体角色及其排印规则、逐页版式倾向、节奏限制、签名手法、禁用习惯，以及这套主题允许的装饰与渐变。它给 Art Direction 一个经过验证的起点，而不是替 AI 做设计——`concept`、`audience_effect`、每页的 `job` 与 `takeaway` 仍然由当前 Agent 按实际内容写。
 
 | 主题 id | 名称 | 适用场景 | 底色（主 / 反色） | 强调色 | 渐变（仅海报页） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -271,6 +271,9 @@ node --input-type=module -e "import('sharp').then(() => console.log('sharp ok'))
 | `crimson-brief` | 绯红简报 | 营销提案、立项申请、一页纸决策 | `#FFFDFC` / `#35060F` | `#B3163F` | Crimson Dusk |
 | `fluent-azure` | 流蓝企业 | 企业汇报、客户方案、招标应答 | `#FFFFFF` / `#04223A` | `#0F6CBD` | Royal Azure |
 | `moss-annual` | 苔绿年报 | 年度报告、ESG 披露、长期规划 | `#F7F9F1` / `#14200F` | `#3F6B2E` | Sage Wash |
+| `techwear-signal` | 机能信号 | 潮流新品发布、品牌视觉提案、活动主视觉 | `#F2F0E8` / `#0A0A0A` | `#111111` | — |
+
+其中 `techwear-signal`（机能信号）是唯一按**三层叠印**组织的主题：L1 底层为纸白/墨黑底上的 1px 网格、定位十字与页边刻度；L2 中层为信号黄 `#F5D400` 直角块面与黄黑双色调/高对比黑白照片，边缘压半调网点或棋盘格条带；L3 前层为裁切出页的超大标题、240px 索引数字、12-16px 坐标微标签、箭头与条码。它明确避开瑞士国际主义式的冷静留白，所有层次都靠平涂与叠压完成。
 
 配色不是拍脑袋定的：每套主题的色值都取自公开设计系统与公开色板（IBM Carbon、Tailwind、Radix、Microsoft Fluent 2、Color Hunt、uiGradients），并在代码里以 `palette_source` 记录了出处；渐变沿用 uiGradients 的灵感，但会按主题重新调色，重调过的会在 `note` 里注明来源并改名（如 Indigo Bliss、Crimson Dusk）。每套主题还带一个**反色强调色**——因为同一个强调色不可能同时在一个浅底和一个深底上都达到 4.5:1，这是颜色本身的物理限制，所以主题成对给出，逐页方案会指明该页用哪一个。
 
@@ -317,7 +320,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ### 配色来源与品牌色
 
-12 套主题覆盖常见商务场景；要走客户品牌规范时，用 `browser_visit` 读取公开的品牌规范页取色，再按同一套纪律自建主题：正文与强调色对每一层底色都要 ≥4.5:1，深色页准备一个独立的反色强调色。`ppt_themes` 的返回值里带着这套规则，可以直接照着做。
+13 套主题覆盖常见商务与创意场景；要走客户品牌规范时，用 `browser_visit` 读取公开的品牌规范页取色，再按同一套纪律自建主题：正文与强调色对每一层底色都要 ≥4.5:1，深色页准备一个独立的反色强调色。`ppt_themes` 的返回值里带着这套规则，可以直接照着做。
 
 ### 设计约束（主题配方遵守，HTML 也必须遵守）
 
@@ -555,7 +558,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 | 来源 | 用途 |
 | --- | --- |
-| IBM Carbon、Tailwind CSS、Radix Colors、Microsoft Fluent 2 的公开色板；Color Hunt 与 uiGradients 的公开配色/渐变 | 12 套内置主题的取色、渐变与排印依据 |
+| IBM Carbon、Tailwind CSS、Radix Colors、Microsoft Fluent 2 的公开色板；Color Hunt 与 uiGradients 的公开配色/渐变 | 13 套内置主题的取色、渐变与排印依据 |
 | WCAG 2.1 AA（≥4.5:1） | 每层底色 × 正文 / 强调色对比度的实算校验标准 |
 
 ### 宿主 SDK

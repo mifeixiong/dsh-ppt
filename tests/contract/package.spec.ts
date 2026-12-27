@@ -92,7 +92,9 @@ describe('package contract', () => {
     }
     const manifest = JSON.parse(await readFile(new URL('package.json', repoRoot), 'utf8')) as { version: string }
     expect(plugin.version).toBe(manifest.version)
-    const patch = await readFile(new URL('cordis.patch.yml', repoRoot), 'utf8')
+    // Windows checkouts with core.autocrlf=true hand us CRLF; the contract is
+    // about the YAML content, not the platform's line-ending convention.
+    const patch = (await readFile(new URL('cordis.patch.yml', repoRoot), 'utf8')).replace(/\r\n/gu, '\n')
     expect(plugin.facets.host.entry).toBe('lib/index.mjs')
     expect(patch).toContain("name: '@deepseek-ai/dsh-agent-preset'")
     // The preset registry is shipped by the host profile; inserting a second

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ART_COMPOSITIONS, validateArtDirection } from '../../src/art-direction.ts'
+import { registeredFont } from '../../src/fonts.ts'
 import { validatePptOutline } from '../../src/outline.ts'
 import { resolveTheme, themeConformanceFindings } from '../../src/outline.ts'
 import { SLIDE_TYPES } from '../../src/outline.ts'
@@ -241,6 +242,45 @@ describe('theme library', () => {
   it('resolves a theme id and rejects an unknown one', () => {
     expect(resolveTheme('paper-ink').name).toBe('纸墨')
     expect(() => resolveTheme('nope')).toThrow(expect.objectContaining({ code: 'PPT_THEME_UNKNOWN' }))
+  })
+
+  it('ships techwear-signal as an industrial three-layer poster theme', () => {
+    const theme = findTheme('techwear-signal', PPT_THEMES)
+    expect(theme.name).toBe('机能信号')
+    expect(validateTheme(theme)).toBe(theme)
+    expect(themeFindings(theme)).toEqual([])
+    expect(theme.palette).toEqual({
+      background: ['#F2F0E8', '#0A0A0A'],
+      surface: ['#F5D400', '#1B1B1B'],
+      accent: '#111111',
+      accent_inverted: '#F5D400',
+      text: ['#111111', '#F2F0E8'],
+    })
+    // Flat signal colour: no gradient, and the yellow only enters as a surface.
+    expect(theme.gradients).toEqual([])
+    expect(theme.motifs).toEqual(['halftone-dots', 'square-grid', 'barcode', 'dot-matrix'])
+    expect(theme.poster_moves.length).toBeGreaterThanOrEqual(3)
+    for (const role of ['display', 'body', 'latin', 'code'] as const) {
+      expect(registeredFont(theme.typography[role].family), role).toBeDefined()
+    }
+    expect(theme.typography.display.weight).toBeGreaterThanOrEqual(800)
+    // L1 grid and registration marks, L2 yellow slabs with halftone/checkerboard photo bands, L3 mega type and micro-labels.
+    for (const layer of ['L1', 'L2', 'L3']) expect(theme.signature).toContain(layer)
+    const decoration = theme.decoration.join('\n')
+    for (const layer of ['L1 底层', 'L2 中层', 'L3 前层']) expect(decoration).toContain(layer)
+    expect(decoration).toContain('#F5D400')
+    expect(decoration).toMatch(/半调/u)
+    expect(decoration).toMatch(/棋盘格/u)
+    expect(decoration).toMatch(/坐标微标签/u)
+    const compositions = ['hero', 'editorial-split', 'asymmetric-split', 'process', 'layered', 'data-focus', 'quote', 'full-bleed', 'closing'] as const
+    expect(theme.composition_cycle).toEqual([...compositions])
+    for (const composition of compositions) {
+      const note = theme.layout_notes[composition]
+      expect(note, composition).toBeTruthy()
+      for (const layer of ['L1', 'L2', 'L3']) expect(note, composition + ' ' + layer).toContain(layer)
+    }
+    expect(theme.avoid.join('\n')).toMatch(/Swiss/u)
+    expect(theme.background_cycle).toContain('accent')
   })
 })
 

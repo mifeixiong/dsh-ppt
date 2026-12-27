@@ -207,7 +207,7 @@ export declare function themePaletteAndType(theme: PptTheme): Pick<ArtDirection,
  */
 export declare function themeFindingsForPlan(theme: PptTheme, plan: ArtDirection): ThemeFinding[];
 /**
- * Twelve built-in themes. Every palette clears WCAG AA (4.5:1) for body text
+ * Thirteen built-in themes. Every palette clears WCAG AA (4.5:1) for body text
  * against every background and surface it defines, and for the accent as well,
  * because the accent carries emphasis text and not only rules. Every permitted
  * gradient stop clears the same bar against the text of its tonal group. The
@@ -215,7 +215,7 @@ export declare function themeFindingsForPlan(theme: PptTheme, plan: ArtDirection
  * uiGradients; the typography is restricted to families this build can render
  * (see FONT_REGISTRY).
  *
- * The recipes were art-directed as a collection rather than twelve one-off
+ * The recipes were art-directed as a collection rather than thirteen one-off
  * skins: one type voice, one signature move and one colour story per theme, with
  * the decoration vocabulary written as executable CSS moves so the HTML pass can
  * follow it instead of inventing a new look.
