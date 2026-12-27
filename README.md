@@ -39,12 +39,12 @@
 - **默认完整制作流程**：`ppt_outline` 定内容和视觉方向，`html_create` 验证逐页设计稿，`ppt_create` 转成可编辑 PPTX，再审看成品。自由路径、形状内渐变和箭头可用 SVG 设计稿。
 - 🧩 **SVG 车道：矢量稿直接变原生形状**：给 `ppt_create` 一份受限 SVG（`<path>`/`<polygon>`/`<rect rx>`/渐变/虚线/箭头/文本/图片），它把每个图元翻译成 DrawingML——自由路径是 `custGeom`，渐变是形状内 `gradFill`，箭头是 `headEnd/tailEnd`，文本按字体度量反解基线。不开浏览器、不栅格化，图元在 PowerPoint 里仍是可改的对象。格式、契约与边界见 [SVG 车道](docs/svg-lane.md)。
 - 📝 **真正原生可编辑**：生成的不是整页死图，而是标准的 `.pptx` 文件。文字、图形、图表均可在 PowerPoint、Keynote 或 WPS 中随意二次修改与微调。
-- ✏️ **改稿只改当页**：`ppt_update(pages=[...])` 只重排你改过的那几页，把它们的 OOXML 拼回原文件——其余页字节不动，包括你在 PowerPoint 里手改过的页。证据落在 `deck-patch.json`（逐页改前/改后哈希、媒体增删）。页数增减才退回整份重建，并在结果里标 `mode=full`。
+- ✏️ **改稿只改当页，微调直接改元素**：`ppt_update(element_edits=[...])` 原地编辑现有 PPTX 的文字、颜色、填充与位置/尺寸（不重建参考稿，只重写实际改动的幻灯片，保留你在 PowerPoint 里的手改与未改页字节，`mode=element-edit`）；结构改版再用 `ppt_update(pages=[...])` 只重排改过的页，其余页字节不动。证据落在 `deck-patch.json`。页数增减才退回整份重建（`mode=full`）。
 - 📄 **与 `dsh-office-tools` 合成的文档车道**：PPT 模式不只出稿——宿主挂了 office bundle 时，同一会话里还多出 7 项文档工具：`word_*` 写讲稿与评审意见，`excel_*` 写数据表与口径对照，`ppt_read` 读既有 PPTX 的段落/表格/备注/元素几何。出稿仍只有一条路径（`ppt_create` 在预设作用域里遮蔽 office 的同名写入器）。见 [Office 文档车道](#office-文档车道和-ppt-一起交付附件)。
 - 🎨 **专业级版式与审美**：告别套路化模板，AI 根据主题内容智能定制色彩搭配、字体层级与页面构图，呈现高级商务质感。
-- 🎭 **13 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体角色取自插件批准注册表，最终字体由 `ppt_outline` 按本机已安装字体确定性解析或替换，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 15 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线等）可按主题配色现取现用。其中机能信号（`techwear-signal`）以纸白网格为底层、信号黄块面与黄黑双色调照片为中层、裁切超大标题与坐标微标签为前层，三层叠印；调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
+- 🎭 **13 套内置主题库**：每套主题都是一份经过校验的设计配方——配色取自 IBM Carbon、Tailwind、Radix、Microsoft Fluent 2 等公开色板，渐变取自 Color Hunt 与 uiGradients 的精选方案；字体角色取自插件批准注册表，最终字体由 `ppt_outline` 按本机已安装字体确定性解析或替换，并附带动效节奏、排印规则、签名手法、禁用习惯与逐页版式配方。另有 17 类生成式 SVG 纹样（同心圆、半调波点、HUD、刻度圆、条形码、波浪、点阵、多边形网格、等高线、经纬球、射线、棋盘格、警示条纹等）可按主题配色现取现用。其中机能信号（`techwear-signal`）以纸白网格为底层、信号黄块面与黄黑双色调照片为中层、裁切超大标题与坐标微标签为前层，三层叠印；调用 `ppt_themes` 直接选用，配色与渐变的文字对比度全部经 WCAG AA（≥4.5:1）实算验证，页面底色（含原生渐变）会原样进入 PPTX。
 - 📈 **智能图表与精选配图**：自动搜索合规免版权商业配图，并根据数据自动绘制高品质图表，告别枯燥的大段纯文本。
-- 👁️ **AI 视觉闭环审稿**：AI 会把做好的 PPT 真正“渲染并审阅一遍”，自动发现并纠正文字溢出、重叠与排版瑕疵，确保出片品质。
+- 👁️ **AI 视觉闭环审稿**：AI 会把做好的 PPT 真正“渲染并审阅一遍”，自动发现并纠正文字溢出、重叠与排版瑕疵。`ppt_create` / `ppt_image(refresh_quality=true)` / `ppt_update` 会写出或刷新 `visual-review.template.json` 起步模板；`ppt_create(overwrite=true)` 先把新稿写到临时文件并校验，失败时回滚既有 PPTX、`report.json`、`visual-review.json`、预览 / 联系表 / 高风险页与模板，成功后才清理备份；HTML 车道重置前会把已有非模板审稿归档为 `visual-review.previous.json`。
 - ⚖️ **Refactoring UI 设计法则引擎**：以《Refactoring UI》的层级、色彩与排印法则为底、按幻灯片场景校准出的 9 条可机器判定规则（7 条直接对应书中条款，字号上限与字族上限 2 条是插件约定）——三级文字色、彩色底上不用灰字、4.5:1 / 3:1 对比度、每行字数、行高、字重下限、字号与字族上限、全大写标签字距，全部对逐页回渲结果实算。`html_create` 返回 `RUI_*` 诊断并写入 `design-validation.json`，另有 3 条判断项交给 AI 审稿；完整规则、阈值与审稿项见 [设计法则层](docs/design-rules.md)。
 - ✨ **放映文字动画**：文字与图形可以按页配置入场动画——淡入、飞入、缩放、旋转、擦除等 29 种效果，支持按段落逐条构建、点击步编排与整页转场。
 - 🔤 **任意本机字体**：不再局限于内置字体表，插件会枚举本机全部已安装字体（含 PANOSE、字距族、字符集与嵌入许可），也能把磁盘上的字体文件一键装进当前用户字体目录。
@@ -91,11 +91,14 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 `dsh --profile headless "..."` 保留 DSH 自带的 stock headless runner：stdin 任务、`--json`、`--session-id`、`--permission-mode` / `--approval-policy`、`--add-dir`、输出与退出码都由它负责，本插件不再替换或接管这些行为。headless 的会话不通过 preset registry 组合（DSH 0.4 的 stock runner 创建的 Agent 不挂 agent preset，也不会接管记录了 preset 的会话）；`cordis.patch.yml` 里仅在 headless 生效的 host-plane 行补齐同一套工具面——persona、`ask_user_question`、`ppt-tools` 行，以及 `tool-todo` / `tool-web` 的配置。`@mifeixiong/dsh-ppt/headless` 桥接行监听 `agent/created`（跳过 subagent）：在顶层 Agent 的作用域里挂载 `ppt-tools`，再校验可见工具面（`PPT_MODE_TOOL_NAMES` 加宿主 PTC 传输 `run_code`；`web_search` 视为路由门控可缺省），不匹配时以 `PPT_CAPABILITY_UNAVAILABLE` 交给 stock runner 的失败路径输出并以退出码 1 结束。会话不写入 `agent-preset/selected`，因此 `--session-id` 可以续跑 headless 创建的会话。Web 仍走自己的 preset registry 与 `standard` 默认预设，PPT 预设照常可选。headless 的工具面为 23 项核心工具（无 Office 文档车道）。
 
+headless / CI 里若要让 `ppt_image` 启动原生 Keynote / PowerPoint 渲染，需在 profile 的 `ppt` 行 config 设 `nativeRenderApproval: allow`（默认 `ask` 会逐次请求宿主审批，在无交互审批的 headless 下会被拒；排障见[Windows headless PowerPoint 渲染排障](#windows-headless-powerpoint-渲染排障)）。
+
 #### 生成路径：先设计，再出稿
 
 - **HTML（默认）**：`ppt_outline` → 制作 HTML → `html_create` → `ppt_create(html_path, ...)`。长稿可先写 HTML 草稿文件，再传 `draft_path`。先检查预览与 `ART_*` / `RUI_*` 提示。
 - **SVG（矢量）**：`ppt_outline` → 制作受限 SVG → `ppt_create(svg_path, ...)`。出稿必须传入一种设计源，只有大纲不会生成 PPTX。
-- **成品审稿（默认工作流）**：核对真实 PPTX 回渲，必要时调用 `ppt_image(refresh_quality=true)`，查看联系表和逐页图并修订后，再记录 `visual-review.json` 和 finalize。缺少回渲或审稿证据时，以 `report.json` 的实际状态为准。
+- **成品审稿（默认工作流）**：核对真实 PPTX 回渲，必要时调用 `ppt_image(refresh_quality=true)`，查看联系表和逐页图并修订后，从 `visual-review.template.json` 起步写 `visual-review.json`（`status` 取 `passed` / `failed` / `not_available`，`findings` 形如 `{"page":1,"severity":"error","message":"..."}`，`reviewed_assets` 覆盖全部联系表与高风险页图），再 finalize。`passed` 还要求 `report.json` 的 `render_status === "passed"`、`reviewed_assets` 非空且覆盖全部联系表与高风险页图、且不含 `error` findings。缺少回渲或审稿证据时，以 `report.json` 的实际状态为准。
+- **安全覆盖已有稿**：`ppt_create` 默认 `overwrite: false`，目标路径已有 PPTX 时以 `PPT_OUTPUT_EXISTS` 拒绝；传 `overwrite: true` 时先把新稿、报告与审稿写到临时文件，并在本机可用的质量层上校验（结构层必须通过；渲染 / 自动视觉层可能为 `not_available`，这不代表视觉质量已保证）。通过后把 PPTX、`report.json` 与 HTML 车道的 `visual-review.json`（以及归档的 `visual-review.previous.json`）作为一个事务原子提交，失败时逆序回滚；成功后才清理备份。失败时还会恢复既有 `preview/pptx`、联系表、高风险页预览与 `visual-review.template.json`。HTML 车道重置 `visual-review.json` 前会把已有且非模板的审稿归档为 `visual-review.previous.json`（模板占位不归档）；SVG 车道不写也不重置 `visual-review.json`。
 
 ## 依赖与环境要求
 
@@ -133,6 +136,27 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 **Python 分析运行时。** 只有 `python` 工具需要，用于绘制数据图表与图像处理。可执行文件默认为 Windows `python`、macOS / Linux `python3`，可用配置项 `pythonExecutable` 覆盖。必须先装好 `matplotlib`、`Pillow`、`opencv-python`：同一可执行文件与工作区首次执行前会跑一次 `import matplotlib, PIL, cv2` 预检，成功结果会缓存（失败不缓存，下次重试），失败抛 `PYTHON_DEPENDENCY_MISSING`。执行环境固定 `MPLBACKEND=Agg`，不弹窗。
 
+### 插件配置（Config）
+
+`@mifeixiong/dsh-ppt` 宿主行的 Config（`src/index.ts`）：
+
+| 配置项 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `presetId` | `ppt` | headless 桥接校验的预设 id |
+| `pythonExecutable` | Windows `python` / 其它 `python3` | `python` 工具使用的解释器 |
+| `browserExecutable` | 空（自动探测） | Chromium 系浏览器可执行文件 |
+| `fontDirs` | `[]` | 在系统字体目录之外追加的字体目录 |
+| `outputRoot` | `ppt-output` | 工件输出根目录 |
+| `nativeRenderApproval` | `ask` | `ppt_image` 启动原生应用（Keynote / PowerPoint）前是否向宿主请求审批：`ask`（默认，逐次询问）或 `allow`（直接放行，适合 headless / CI） |
+
+headless / CI 里放行原生渲染，可在 profile 的 `cordis.patch.yml` 里给 `ppt` 行补 config：
+
+```yaml
+- id: ppt
+  config:
+    nativeRenderApproval: allow
+```
+
 ### 外部程序与回退顺序
 
 | 程序 | 用途 | Windows | macOS | Linux | 缺失时的行为 |
@@ -157,7 +181,7 @@ dsh --profile headless "为管理层制作一份6页的AI项目季度复盘与�
 
 所有候选都不可用时**不抛错**：`ppt_image` 返回 `not_available`，质检报告写入 `render_status: not_available` 并追加一条 `RENDERER_NOT_AVAILABLE` 警告，自动视觉层同步为 `not_available`。也就是说没有渲染器仍能产出 PPTX，但拿不到任何逐页回渲证据。
 
-`ppt_image` 的 `backend` 枚举按当前平台裁剪（例如 Linux 上只有 `libreoffice` / `auto`）。只有当本次调用确实会启动原生应用（Keynote 或 PowerPoint，且该应用在本机存在）时，插件才通过 `tools/pre-execute` 向用户请求授权；LibreOffice 在沙箱内无头渲染，不触发该审批。
+`ppt_image` 的 `backend` 枚举按当前平台裁剪（例如 Linux 上只有 `libreoffice` / `auto`）。只有当本次调用确实会启动原生应用（Keynote 或 PowerPoint，且该应用在本机存在）时，插件才通过 `tools/pre-execute` 向用户请求授权；LibreOffice 在沙箱内无头渲染，不触发该审批。配置 `nativeRenderApproval: allow` 时跳过该审批（headless / CI 用，见[插件配置](#插件配置config)）。
 
 ### 网络与隐私
 
@@ -186,6 +210,20 @@ HTML 侧没有外链：`html_create` 拒绝非本地资源引用和含远程 / d
 | Python 图表与图像处理 | `python` 加 matplotlib / Pillow / opencv-python | `python3` 加同上 | `python3` 加同上 | 抛 `PYTHON_DEPENDENCY_MISSING` |
 | 系统字体目录 | `%SystemRoot%\Fonts`、`%LOCALAPPDATA%\Microsoft\Windows\Fonts` | `/System/Library/Fonts`、`/System/Library/Fonts/Supplemental`、`/System/Library/AssetsV2/com_apple_MobileAsset_Font7`、`...Font8`、`/Library/Fonts`、`~/Library/Fonts` | `/usr/share/fonts`、`/usr/local/share/fonts`、`~/.local/share/fonts`、`~/.fonts` | 配置项 `fontDirs` 只在这批目录之外**追加**；HTML 声明了未安装的批准主字体时抛 `PPT_DEPENDENCY_MISSING` |
 | 字体安装（自定义字体） | 复制到 `%LOCALAPPDATA%\Microsoft\Windows\Fonts`，再用 `reg.exe` 写 HKCU 注册值 | 复制到 `~/Library/Fonts` | 复制到 `~/.local/share/fonts`，再尽力执行 `fc-cache -f` | 只影响自定义字体的可用性，不影响出片；Windows 上缺 `reg.exe` 时该步骤报错 |
+
+### 性能与资源限制
+
+- **字体发现缓存**：`discoverRegisteredFonts` 按字体目录的 mtime 签名缓存结果（最多 8 个缓存项）；目录中增删字体会让签名变化并重新扫描，重复 `ppt_outline` 不再反复打开每个字体文件。
+- **SVG 形状重写**：每页只建一次 `<p:sp>` 名称索引，再从页尾向前一次性拼接替换，避免逐个形状重复扫描整页；输出与逐个替换逐字节一致。
+- **PPTX 质量分析**：`report.json` 的结构、图像与 CJK 检查共用一次 ZIP 解压；解压时限制单条目 ≤ 64 MiB、总解压量 ≤ 256 MiB（超出抛 `PPT_RESOURCE_LIMIT`）；逐页图像分析并发上限为 4。
+- **Python 预检**：成功结果按「可执行文件 + 工作区」缓存，失败不缓存。
+
+### Windows headless PowerPoint 渲染排障
+
+- `ppt_image` 只在本次调用确实会启动原生应用（Keynote / PowerPoint，且该应用在本机存在）时才通过 `tools/pre-execute` 请求审批；headless / CI 没有交互审批时，先在 profile 的 `ppt` 行 config 设 `nativeRenderApproval: allow`（见[插件配置](#插件配置config)）。
+- 返回信息含 `windows-acl-run`、`grantWrite`、`Win32` 5（`Win32 5`）或 access denied / EACCES / EPERM：沙箱 ACL 拒绝了写授权。可改用 `--permission-mode danger-full-access`、换一个可写工作区，或检查产物目录及其上级目录的 ACL。
+- 返回信息提到审批被拒（approval / denied by host / user）：设 `nativeRenderApproval: 'allow'`，或在交互 profile 中运行并完成审批。
+- 渲染失败时 `ppt_image` 会把上述修复提示追加到每个 attempt 的 `message` 里；没有 PowerPoint 时按回退顺序尝试 LibreOffice（需同时具备 `soffice` 与 `pdftoppm`）。
 
 ### 对照：安装前自检
 
@@ -273,7 +311,7 @@ node --input-type=module -e "import('sharp').then(() => console.log('sharp ok'))
 | `moss-annual` | 苔绿年报 | 年度报告、ESG 披露、长期规划 | `#F7F9F1` / `#14200F` | `#3F6B2E` | Sage Wash |
 | `techwear-signal` | 机能信号 | 潮流新品发布、品牌视觉提案、活动主视觉 | `#F2F0E8` / `#0A0A0A` | `#111111` | — |
 
-其中 `techwear-signal`（机能信号）是唯一按**三层叠印**组织的主题：L1 底层为纸白/墨黑底上的 1px 网格、定位十字与页边刻度；L2 中层为信号黄 `#F5D400` 直角块面与黄黑双色调/高对比黑白照片，边缘压半调网点或棋盘格条带；L3 前层为裁切出页的超大标题、240px 索引数字、12-16px 坐标微标签、箭头与条码。它明确避开瑞士国际主义式的冷静留白，所有层次都靠平涂与叠压完成。
+其中 `techwear-signal`（机能信号）是唯一按**三层叠印**组织的主题：L1 底层为纸白/墨黑底上的 1px 网格、定位十字与页边刻度；L2 中层为信号黄 `#F5D400` 直角块面与黄黑双色调/高对比黑白照片，边缘压半调网点或棋盘格条带；L3 前层为裁切出页的超大标题、240px 索引数字、12-16px 坐标微标签、箭头与条码。它明确避开瑞士国际主义式的冷静留白，所有层次都靠平涂与叠压完成。它的可用 `motifs` 是 `halftone-dots`、`square-grid`、`barcode` 与 `checkerboard`。
 
 配色不是拍脑袋定的：每套主题的色值都取自公开设计系统与公开色板（IBM Carbon、Tailwind、Radix、Microsoft Fluent 2、Color Hunt、uiGradients），并在代码里以 `palette_source` 记录了出处；渐变沿用 uiGradients 的灵感，但会按主题重新调色，重调过的会在 `note` 里注明来源并改名（如 Indigo Bliss、Crimson Dusk）。每套主题还带一个**反色强调色**——因为同一个强调色不可能同时在一个浅底和一个深底上都达到 4.5:1，这是颜色本身的物理限制，所以主题成对给出，逐页方案会指明该页用哪一个。
 
@@ -304,11 +342,13 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 ### 生成式装饰纹样
 
-装饰不再只有圆、线和长方形。`ppt_themes(theme_id, motif_id=...)` 按主题配色生成 15 类自包含 SVG，返回 `svg_base`（浅色组）与 `svg_inverse`（反色组）：
+装饰不再只有圆、线和长方形。`ppt_themes(theme_id, motif_id=...)` 按主题配色生成 17 类自包含 SVG，返回 `svg_base`（浅色组）与 `svg_inverse`（反色组）：
 
-同心圆 / concentric circles · 半调波点 / halftone dots · HUD 线条 / HUD lines · 刻度圆 / tick circle · 条形码 / barcode · 波浪纹理 / wave texture · 重复线条 / repeating lines · 点阵 / dot matrix · 多边形网格 / polygon mesh · 等高线 / contour lines · 常见图形 / common shapes · 嵌套多边形 / nested polygons · 经纬球 / wireframe globe · 方形网格 / square grid · 射线 / radial rays
+同心圆 / concentric circles · 半调波点 / halftone dots · HUD 线条 / HUD lines · 刻度圆 / tick circle · 条形码 / barcode · 波浪纹理 / wave texture · 重复线条 / repeating lines · 点阵 / dot matrix · 多边形网格 / polygon mesh · 等高线 / contour lines · 常见图形 / common shapes · 嵌套多边形 / nested polygons · 经纬球 / wireframe globe · 方形网格 / square grid · 射线 / radial rays · 棋盘格 / checkerboard · 警示条纹 / hazard stripe
 
 生成原理与参考纹样工具一致：**确定性几何 + 主题调色板 + 可缩放 SVG**，不是随机贴图。每个纹样只使用 `circle / line / rect / path / polygon`，不含 filter、mask、pattern、foreignObject、script 或外链，因此能通过 HTML 白名单、进入 PPTX 时仍是矢量图形。每页最多一个纹样，放在角落、边缘或背景层，不压正文；一套 deck 2–3 页即可。
+
+新增的两个纹样：`checkerboard`（棋盘格，640×360，40px 格距，每 29 个填充格有一个确定性的强调格）与 `hazard-stripe`（警示条纹，640×360，45° 斜线、56px 间距，每 5 条有 1 条强调色条纹），都只由 `rect` / `line` 构成，可安全进入 PPTX。
 
 `ppt_outline` 带上 `theme_id` 后会做一致性校验，任何偏离都以告警列出，而不是静默通过：
 
@@ -340,6 +380,17 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 - 彩色底上不用灰字，也不用「白色 + 降透明度」凑弱化：按底色色相重新挑一个颜色，对比度至少 4.5:1（大字 3:1）；近白的纸色/近黑的墨色不算「彩色底」
 - 正文每行 45–75 个拉丁字符（约 20–35 个中文字符），机器告警线放宽到 90 / 50 字符；多行正文行高 ≥1.3×；组与组之间的间距必须大于组内间距；全大写标签（≤20px）字距 ≥0.02em
 - 以上 9 条规则由 `html_create` 对逐页回渲结果实算，违规以 `RUI_*` 出现在 `design_findings` / `warnings` 里，`strict_design` 下直接校验失败；另有 3 条人工判断项进 `visual-review.json` 的审稿清单。阈值与判定边界见 [设计法则层](docs/design-rules.md)
+
+### Art Direction 的 HTML 契约（data-art-*）
+
+`html_create` 会按 `design-plan.json` 校验每一页的 Art Direction 标记，缺失或写错会直接校验失败：
+
+- **页面级属性**：`.ppt-slide` 上的 `data-art-composition`、`data-art-density`、`data-art-background` 必须与计划页一致。
+- **视觉锚点**：计划有锚点时，`data-art-role="visual-anchor"` 必须恰好 1 个；计划 `kind: none` 时不能有。锚点必须是**文本叶**，面积按元素盒（`getBoundingClientRect`）计算，用元素盒满足计划的 `min_area_ratio`，不足时给出 `ART_VISUAL_ANCHOR_TOO_SMALL` 告警。
+- **框**：`data-art-role="frame"` 的数量须符合 `frame_policy`（`none` 0 个、`single` 至多 1 个、`grouped` 至少 2 个；`grouped` 不足时给 `ART_GROUPED_FRAMES_NOT_REALIZED` 告警）。
+- **`data-art-on` 是显式底色声明，不是开关**：写在文本叶上，取值为 `#RRGGBB` / `#RGB`，或同页某个 `data-ppt-id`（借用该元素祖先链上的实色底）。
+- **对比度 / 灰字检测的“底”**：文字叶下方实际绘制在它下面的实色兄弟层或背景层会被识别为底色（按 z-index 与 DOM 顺序取最上层，嵌套包裹层里的填充也算；背景图渐变与 `opacity < 0.2` 的幽灵装饰不参与）；`data-art-on` 可显式覆盖。
+- **版式重复检测**：相邻页 4×4 占用剪影（`ART_SILHOUETTE_REPEATED`）会排除 `opacity < 0.2` 的幽灵层、`data-art-role="frame"` 的框，以及覆盖 ≥90% 页面的背景图 / 满版 `svg` 纹样，避免页面装饰被误判为版式重复。
 
 ## 放映动效与字体
 
@@ -413,11 +464,34 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 
 页数必须与 `outline.json` 一致；不支持的图元（`filter`/`mask`/`clipPath`/`pattern`/`use`/`marker`）会带页号与元素 id 报错，而不是静默丢层。完整契约、映射表、诊断码与已知边界见 **[SVG 车道](docs/svg-lane.md)**，调查笔记见 **[ppt-master 实现调查](docs/ppt-master-notes.md)**。
 
-## 改稿：只改当页
+## 改稿：原地编辑元素，或只改当页
 
 "把第 3 页的转化率改成 42%" 过去意味着重跑整份：`ppt_outline` 全覆盖 + `ppt_create` 重排全部页面，连你昨晚在 PowerPoint 里手工挪过的那页一起覆盖。
 
-现在改稿走一条独立路径：
+`ppt_update` 现在有两种更新方式。**文字、颜色、位置/尺寸的微调优先用 `element_edits` 原地编辑**；只有结构改版（增删元素、重排版式、改页数）才走整页重排。
+
+### 方式一：`element_edits` 原地编辑现有 PPTX 元素（推荐做微调）
+
+```jsonc
+ppt_update({
+  pptx_path: "ppt-output/<topic>/deck.pptx",
+  element_edits: [
+    { page: 3, id: "kpi-value", text: "42%" },
+    { page: 3, id: "headline", replace: { find: "转化率", with: "成交率", all: false } },
+    { page: 3, id: "panel-1", fill: "#0A0A0A", text_color: "#F2F0E8" },
+    { page: 3, id: "headline", x: 80, y: 64, w: 900, h: 120 }
+  ]
+})
+```
+
+- 每条 edit 用 `page`（1-based）与 `id`（PPTX 形状名，也就是 IR 元素 id / `data-ppt-id`）定位；可同时给多个字段。**只匹配 `p:spTree` 的直接子级顶层 `<p:sp>` 形状**：`p:grpSp` 组内子形状不支持（其坐标属于组的 `chOff` / `chExt`，不是 1280×720 画布），按组内子形状名定位会报 `PPT_UPDATE_ELEMENT_NOT_FOUND`。
+- `text` 替换整段文字（保留首个段落 / 首个 run 的格式，`\n` 分段）；`replace` 做字面替换 `{find, with, all?}`（可跨 run 匹配，`all` 默认 false 只换第一处；替换文本继承匹配起点所在 run 的格式）；`fill` 设 `#RRGGBB`，或用字符串 `"none"` 去掉填充（工具 schema 只接受这两种字符串，不能传 `null`）；`text_color` 重设文本体里所有 run 与段末 run 属性的颜色；`x` / `y` / `w` / `h` 按 1280×720 画布像素换算（1px = 9525 EMU）。
+- **不重建参考稿**：直接改现有包，只有 XML 真正变化的幻灯片会被重写，其余页、母版、主题、媒体与你在 PowerPoint 里的手改逐字节保留。
+- 与 `pages`、`html_path`、`svg_path`、`effects` 互斥；`outline_path` 可省略（省略时若 PPTX 同目录有 `outline.json` 会自动读取并校验页码，没有也继续）。
+- 返回 `mode: "element-edit"`、`updated_pages`、`unchanged_pages`、`edits_applied`、`warnings`；`deck-patch.json` 记录 `source: "element-edit"`、`changes: [{page, id, fields}]` 与告警。`report.json` 会重算结构层；`visual-review.json` **不会被重置**（只刷新 `visual-review.template.json`），改动后仍需重新回渲审稿。
+- 找不到指定顶层形状（含只存在于组内的子形状名）抛 `PPT_UPDATE_ELEMENT_NOT_FOUND`；元素没有文本体、`replace` 没找到文本、没有可着色的 run 等会记入 `warnings` 而不是失败；无实际改动时包字节不变（`edits_applied: 0`）。
+
+### 方式二：`pages` + 修订后的设计源（结构改版）
 
 ```
 同步 outline.json 和原设计稿第 3 页 → 验证设计稿 → ppt_update(pages=[3], html_path=...) 或传 svg_path
@@ -434,15 +508,32 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 | `ppt/media/*` | 新图按内容哈希去重后加入；不再被任何页引用的旧图剪掉 |
 | 其它所有部件 | **字节不变**，包括未改页、母版、主题、你在 PowerPoint 里的手改 |
 
-结果里直接给出 `mode`（`patch` / `full`）、`updated_pages`、`unchanged_pages`、媒体增删，并写 `deck-patch.json`（逐页改前/改后 SHA-256）——"只改了第 3 页"是可以被核对的，不是口头承诺。
+结果里直接给出 `mode`（`patch` / `full`）、`updated_pages`、`unchanged_pages`、媒体增删，并写 `deck-patch.json`（逐页改前/改后 SHA-256）——"只改了第 3 页"是可以被核对的，不是口头承诺。整页替换会重写该页，**可能丢失该页在 PowerPoint 里的手改**；只改文字 / 颜色 / 位置时优先用 `element_edits`。
 
 三条边界：
 
 1. **页数不能就地增减**：outline 页数与稿件不一致时整份重建，结果标 `mode=full` 并在 `warnings` 里说明（插入/删除页属于重排，不是改稿）。
 2. **修订沿用原设计源**：HTML 修改后重新调用 `html_create` 更新预览；SVG 修改后传入 `svg_path`。仅保留旧大纲的历史稿需先补做设计源。
-3. 修订后 `report.json` 重算结构层并绑定新稿；需要重新回渲和审稿，旧报告或旧预览不能给新稿定稿。
+3. 修订后 `report.json` 重算结构层并绑定新稿；需要重新回渲和审稿，旧报告或旧预览不能给新稿定稿（改稿只刷新 `visual-review.template.json`，不会清掉你已写的 `visual-review.json`）。
 
 如果按页拼出的包没有通过结构校验，`ppt_update` 会拒绝这次 patch 并退回整份重建（`mode=full`），在 `warnings` 里写明原因——调用方仍会拿到一份有效 PPTX，而不是硬失败。
+
+## 视觉审稿文件：从模板起步
+
+`ppt_create`、`ppt_image(refresh_quality=true)` 与 `ppt_update` 都会在工件目录写出或刷新 `visual-review.template.json`（`status: "not_performed"`，带 checklist、空的 `reviewed_assets` 与 `findings`）。把它复制为 `visual-review.json` 后填写：
+
+| 字段 | 要求 |
+| :--- | :--- |
+| `version` | 固定 `1` |
+| `status` | `passed` / `failed` / `not_available`（`not_performed` 表示尚未完成，finalize 会拒绝并在错误里列出合法枚举） |
+| `checklist` | 字符串数组，每条 1–500 字符，最多 120 条（基础检查 + 设计探针 + 逐页 Art Direction 项） |
+| `reviewed_assets` | 工作区相对路径数组，最多 200 条，路径必须真实存在；`passed` 时必须非空并覆盖 `report.json` 的 `artifacts.contact_sheets` 与 `artifacts.high_risk_previews` 全部路径 |
+| `findings` | `{page?, severity: "warning" \| "error", message}` 数组，最多 500 条；`passed` 时不能含 `error` |
+| `completed_at` | 可选，带时区的 ISO 时间 |
+
+`status: "passed"` 的额外条件：`report.json` 的 `render_status === "passed"`（当前稿有可用回渲）、`reviewed_assets` 非空且覆盖 `artifacts.contact_sheets` 与 `artifacts.high_risk_previews` 全部路径、`findings` 不含 `error`。
+
+`ppt_create(finalize_visual_review=true)` 校验失败时，错误信息会重述完整 schema 与 `status` 枚举，方便直接照改；它只校验审稿并重算四层，不重建 PPTX，因此与非空 `effects` 互斥。HTML 车道的 `ppt_create` 与 `ppt_image(refresh_quality=true)` 会写出起步的 `visual-review.json`（`status` 为 `not_performed` / `not_available`）；重置前若已有 `visual-review.json` 且不是模板占位（`status: "not_performed"` 且 `reviewed_assets` / `findings` 为空），会先归档为 `visual-review.previous.json`。SVG 车道出稿与 `ppt_update` 的结构层检查只刷新模板和 `report.json`，不写也不重置你已写的 `visual-review.json`。
 
 ## Office 文档车道：和 PPT 一起交付附件
 
@@ -494,6 +585,8 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 每次任务完成后，系统会在 `ppt-output/` 目录下生成独立的项目文件夹：
 
 - 📄 **`deck.pptx`**：最终生成的原生 PPT 文件，直接双击用 PowerPoint / Keynote / WPS 打开即可放映或自由编辑。
+- 🧾 **`outline.json` / `design-plan.json` / `deck.html`（或 `deck.svg`）**：内容计划、Art Direction 与可回改的设计源。
+- 📊 **`report.json`**：机器质量报告（结构、回渲、自动视觉、模型审稿四层）；**`visual-review.template.json`** 是审稿起步模板，**`visual-review.json`** 是填好的审稿结论（被 HTML 车道重置前的上一份非模板审稿归档为 **`visual-review.previous.json`**）；**`deck-patch.json`** 记录改稿模式、页码与改动明细。
 - 🖼️ **`preview/`**：各页面的高清截图预览，方便在手机、群聊或文档中快速预览与确认效果。
 - 📁 **`assets/`**：PPT 中使用的图片素材与高清图表文件，并附带合规版权来源清单。
 
@@ -523,7 +616,7 @@ ppt_outline(..., theme_id="carbon-blueprint", art_direction={...})
 <details>
 <summary><b>Q: 如果对生成的部分页面不满意，该如何调整？</b></summary>
 有两种便捷方式：
-1. **直接对话修改**：在会话中告诉 AI 调整意见（如“第 3 页换成柱状图对比”、“整体色系调整为商务蓝”）；
+1. **直接对话修改**：在会话中告诉 AI 调整意见（如“把第 3 页的标题改成……”或“第 3 页换成柱状图对比”）；只改文字、颜色、位置/尺寸时插件会用 `ppt_update(element_edits=[...])` 原地编辑并保留其它页与手改，结构改版才整页重排；
 2. **本地自由编辑**：直接打开 <code>deck.pptx</code>，像普通 PPT 一样随意修改文字、替换图片或移动排版位置。
 </details>
 

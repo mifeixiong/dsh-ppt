@@ -37,6 +37,8 @@ export interface PptImageRenderOptions {
 export declare function pptxBaseName(path: string): string;
 export declare function fontconfigDocument(fontDirs: readonly string[], cacheDir: string): string;
 export declare function pptxPageCount(data: Uint8Array): number;
+/** Actionable remediation for a renderer failure, keyed on its diagnostic text. */
+export declare function renderFailureHint(detail: string): string | undefined;
 export declare class PptImageRuntime {
     private readonly subprocess;
     private readonly sandbox;

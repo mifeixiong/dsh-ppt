@@ -30,6 +30,11 @@ function placeholder(shapeId: number, name: string): string {
     + '<p:spPr/></p:sp>'
 }
 
+function highestShapeId(xml: string): number {
+  const ids = [...xml.matchAll(/<p:cNvPr\b[^>]*\sid="(\d+)"/gu)].map(match => Number(match[1]))
+  return Math.max(1, ...ids)
+}
+
 function slideXml(...shapes: string[]): string {
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     + `<p:sld ${SLIDE_NAMESPACE} ${DRAWING_NAMESPACE}><p:cSld><p:spTree>${shapes.join('')}</p:spTree></p:cSld>`
@@ -620,5 +625,57 @@ describe('PPTX slide shape rewrite', () => {
 
     expect(failure.code).toBe('PPT_CREATE_INVALID_PACKAGE')
     expect(failure.message).toContain('shape-z')
+  })
+
+  it('rewrites a page in one pass with output byte-identical to sequential replacement', () => {
+    const third: ShapeSpec = {
+      id: 'shape-c',
+      name: 'C',
+      geometry: { kind: 'preset', preset: 'line', box: { x: 0, y: 0, w: 10, h: 0 }, flipV: true },
+      fill: { type: 'none' },
+      stroke: { paint: { type: 'solid', color: '112233' }, widthPx: 1 },
+    }
+    // Id-less placeholders get fresh ids above the highest existing p:cNvPr id,
+    // in plan order.
+    const anonymous = (name: string): string =>
+      `<p:sp><p:nvSpPr><p:cNvPr name="${name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>`
+    const slide = slideXml(
+      placeholder(5, 'shape-a'), placeholder(6, 'shape-b'), placeholder(9, 'shape-c'),
+      anonymous('shape-d'), anonymous('shape-e'),
+    )
+    const specs: ShapeSpec[] = [
+      third, ellipseSpec,
+      { ...ellipseSpec, id: 'shape-d', name: 'D' },
+      { ...ellipseSpec, id: 'shape-e', name: 'E' },
+    ]
+    const after = unzipSync(rewritePptxSlideShapes(
+      fakePackage({ ...entries, 'ppt/slides/slide1.xml': slide }),
+      new Map([[1, specs]]),
+    ))
+    const actual = strFromU8(after['ppt/slides/slide1.xml']!)
+
+    let expected = slide
+    for (const spec of specs) {
+      const match = new RegExp(`<p:cNvPr id="(\\d+)" name="${spec.id}"/>`).exec(expected)
+      const shapeId = match === null ? highestShapeId(expected) + 1 : Number(match[1])
+      expected = replaceSlideShape(expected, spec.id, shapeXml(spec, shapeId))
+    }
+    expect(actual).toBe(expected)
+    expect(actual).toContain('<p:cNvPr id="10" name="shape-d"/>')
+    expect(actual).toContain('<p:cNvPr id="11" name="shape-e"/>')
+  })
+
+  it('lets a later spec for the same name replace the earlier replacement with the same id', () => {
+    const slide = slideXml(placeholder(5, 'shape-a'))
+    const second: ShapeSpec = { ...ellipseSpec, fill: { type: 'none' } }
+    const after = unzipSync(rewritePptxSlideShapes(
+      fakePackage({ ...entries, 'ppt/slides/slide1.xml': slide }),
+      new Map([[1, [ellipseSpec, second]]]),
+    ))
+    const slide1 = strFromU8(after['ppt/slides/slide1.xml']!)
+
+    expect(slide1).toBe(slideXml(replaceSlideShape(placeholder(5, 'shape-a'), 'shape-a', shapeXml(second, 5))))
+    expect(slide1.match(/<p:sp[\s>]/gu)).toHaveLength(1)
+    expect(slide1).toContain('<p:cNvPr id="5" name="shape-a"/>')
   })
 })

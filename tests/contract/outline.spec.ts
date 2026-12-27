@@ -384,3 +384,87 @@ describe('ppt_fonts install_path contract', () => {
     expect(description).not.toContain('workspace-relative or absolute')
   })
 })
+
+function captureToolDefinitions(): Map<string, {
+  description?: string
+  parameters?: { properties?: Record<string, Record<string, unknown>> }
+}> {
+  const definitions = new Map<string, {
+    description?: string
+    parameters?: { properties?: Record<string, Record<string, unknown>> }
+  }>()
+  const ctx = {
+    tools: {
+      register(definition: { name: string; description?: string; parameters?: { properties?: Record<string, Record<string, unknown>> } }) {
+        definitions.set(definition.name, definition)
+        return () => definitions.delete(definition.name)
+      },
+      schemas: () => [],
+      restrict() { throw new Error('the fixture registered no inherited tools, so no restriction is expected') },
+    },
+    on: () => () => undefined,
+    effect(factory: () => Generator<() => void>) {
+      const iterator = factory()
+      const first = iterator.next()
+      return () => (first.done ? undefined : first.value())
+    },
+    logger: { warn() {} },
+    pptRuntime: { options: {}, recordToolSurface() {} },
+  }
+  applyTools(ctx as never)
+  return definitions
+}
+
+describe('PPT tool discoverability contracts', () => {
+  it('documents the data-art contract on html_create, including the text-leaf anchor and data-art-on', () => {
+    const description = captureToolDefinitions().get('html_create')?.description ?? ''
+    for (const attribute of [
+      'data-art-composition', 'data-art-density', 'data-art-background',
+      'data-art-role="visual-anchor"', 'data-art-role="frame"', 'data-art-on',
+    ]) {
+      expect(description).toContain(attribute)
+    }
+    expect(description).toContain('text leaf')
+    expect(description).toContain('element box')
+    expect(description).toContain('not an on/off switch')
+  })
+
+  it('documents the visual-review template and overwrite behavior on ppt_create', () => {
+    const create = captureToolDefinitions().get('ppt_create')!
+    expect(create.description).toContain('visual-review.template.json')
+    expect(create.description).toContain('reviewed_assets')
+    expect(create.description).toContain('severity')
+    expect(create.description).toContain('overwrite')
+    const overwrite = create.parameters?.properties?.overwrite as { type?: string; description?: string } | undefined
+    expect(overwrite?.type).toBe('boolean')
+    expect(overwrite?.description).toContain('temporary file')
+  })
+
+  it('documents element_edits, its exclusions, and the visual-review template on ppt_update', () => {
+    const update = captureToolDefinitions().get('ppt_update')!
+    expect(update.description).toContain('element_edits')
+    expect(update.description).toContain('visual-review.template.json')
+    expect(update.description).toContain('visual-review.json')
+    expect(update.description).toContain('findings')
+    const edits = update.parameters?.properties?.element_edits as {
+      type?: string
+      items?: { properties?: Record<string, unknown> }
+    } | undefined
+    expect(edits?.type).toBe('array')
+    expect(Object.keys(edits?.items?.properties ?? {}).sort()).toEqual([
+      'fill', 'h', 'id', 'page', 'replace', 'text', 'text_color', 'w', 'x', 'y',
+    ])
+    const outlinePath = update.parameters?.properties?.outline_path as { required?: boolean } | undefined
+    expect(outlinePath?.required).not.toBe(true)
+    const pages = update.parameters?.properties?.pages as { required?: boolean } | undefined
+    expect(pages?.required).not.toBe(true)
+  })
+
+  it('points ppt_image at the visual-review template and finding shape', () => {
+    const description = captureToolDefinitions().get('ppt_image')?.description ?? ''
+    expect(description).toContain('visual-review.template.json')
+    expect(description).toContain('reviewed_assets')
+    expect(description).toContain('severity')
+    expect(description).toContain('message')
+  })
+})

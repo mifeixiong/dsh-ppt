@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import z from 'schemastery'
 import { PptError, PPT_ERROR_CODES, type PptErrorCode } from './errors.ts'
 import { isSupportedPlatform } from './platform.ts'
-import { createPptRuntime, type PptRuntime, type PptRuntimeOptions } from './runtime.ts'
+import { createPptRuntime, type NativeRenderApproval, type PptRuntime, type PptRuntimeOptions } from './runtime.ts'
 import { PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES, PPT_TOOL_NAMES, type PptToolName } from './schemas.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -28,7 +28,7 @@ export {
   createPptRuntime, PptError, PPT_ERROR_CODES,
   PPT_CORE_TOOL_NAMES, PPT_MODE_TOOL_NAMES, PPT_OFFICE_TOOL_NAMES, PPT_TOOL_NAMES,
 }
-export type { PptErrorCode, PptRuntime, PptRuntimeOptions, PptToolName }
+export type { NativeRenderApproval, PptErrorCode, PptRuntime, PptRuntimeOptions, PptToolName }
 
 export const name = 'dsh-ppt'
 export const inject = ['sandbox', 'subprocess']
@@ -39,6 +39,7 @@ export interface Config {
   browserExecutable: string
   fontDirs: string[]
   outputRoot: string
+  nativeRenderApproval: NativeRenderApproval
 }
 
 export const Config = z.object({
@@ -47,6 +48,7 @@ export const Config = z.object({
   browserExecutable: z.string().default(''),
   fontDirs: z.array(z.string()).default([]),
   outputRoot: z.string().default('ppt-output'),
+  nativeRenderApproval: z.union([z.const('ask'), z.const('allow')]).default('ask'),
 })
 
 export function assertSupportedPlatform(platform: NodeJS.Platform = process.platform): void {
@@ -69,6 +71,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     browserExecutable: config.browserExecutable || undefined,
     fontDirs: config.fontDirs,
     outputRoot: config.outputRoot,
+    nativeRenderApproval: config.nativeRenderApproval,
   })
   ctx.provide('pptRuntime', runtime)
   ctx.effect(() => () => runtime.dispose(), 'dsh-ppt: dispose runtime resources')

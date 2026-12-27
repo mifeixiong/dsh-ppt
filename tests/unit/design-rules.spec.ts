@@ -75,6 +75,25 @@ describe('Refactoring UI laws on rendered slides', () => {
     expect(designRuleFindings([page(text({ color: MID_GREY, background: undefined }))])).toEqual([])
   })
 
+  it('accepts light text on an ink slab and ink text on a yellow slab', () => {
+    // Panels behind the text are the field: the same light copy that fails on
+    // white paper is legible on ink, and ink copy is legible on signal yellow.
+    const ink = { r: 10, g: 10, b: 10 }
+    const yellow = { r: 245, g: 212, b: 0 }
+    const paper = { r: 242, g: 240, b: 232 }
+    expect(designRuleFindings([page(text({ id: 'on-ink', color: paper, background: ink }))])).toEqual([])
+    expect(designRuleFindings([page(text({ id: 'on-yellow', color: INK, background: yellow }))])).toEqual([])
+    // Control: the same light copy against the white page is still caught.
+    expect(codes([page(text({ id: 'on-paper', color: paper, background: WHITE }))])).toContain('RUI_CONTRAST_LOW')
+  })
+
+  it('flags grey copy on a yellow panel as grey on colour', () => {
+    const yellow = { r: 245, g: 212, b: 0 }
+    const findings = designRuleFindings([page(text({ id: 'grey-on-yellow', color: MID_GREY, background: yellow, fontSize: 20, lineHeightPx: 30 }))])
+    expect(findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RUI_GREY_ON_COLOR', page: 1 })]))
+    expect(findings.find(finding => finding.code === 'RUI_GREY_ON_COLOR')?.message).toContain('grey-on-yellow')
+  })
+
   it('flags mid-grey text on a coloured field but not white or near-black', () => {
     const flagged = designRuleFindings([page(text({ color: COOL_GREY, background: BLUE, fontSize: 20, lineHeightPx: 30 }))])
     expect(flagged).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RUI_GREY_ON_COLOR', page: 1 })]))

@@ -475,6 +475,62 @@ function nextShapeId(xml: string): number {
   return highest + 1
 }
 
+/**
+ * Indexes every top-level `<p:sp>` in a slide part by its escaped
+ * `p:cNvPr/@name`. One scan serves every replacement on a page; the old
+ * per-spec lookup re-read the whole slide for each shape and made a page of
+ * n leaves quadratic. The first shape wins, matching `locateShape`.
+ */
+function indexShapes(xml: string): Map<string, LocatedShape> {
+  const index = new Map<string, LocatedShape>()
+  let cursor = xml.indexOf(SP_OPEN)
+  while (cursor >= 0) {
+    if (!shapeStartAt(xml, cursor)) {
+      cursor = xml.indexOf(SP_OPEN, cursor + SP_OPEN.length)
+      continue
+    }
+    const tagEnd = findTagEnd(xml, cursor + SP_OPEN.length)
+    if (tagEnd < 0) {
+      throw new PptError('PPT_CREATE_INVALID_PACKAGE', 'slide XML has an unterminated p:sp start tag')
+    }
+    let end: number
+    if (xml[tagEnd - 1] === '/') {
+      // A self-closing p:sp has no identity, so it can never be the target.
+      end = tagEnd + 1
+    } else {
+      let depth = 1
+      let scan = tagEnd + 1
+      for (;;) {
+        const opening = xml.indexOf(SP_OPEN, scan)
+        const closing = xml.indexOf(SP_CLOSE, scan)
+        if (closing < 0) {
+          throw new PptError('PPT_CREATE_INVALID_PACKAGE', 'slide XML has an unterminated p:sp element')
+        }
+        if (opening >= 0 && opening < closing && shapeStartAt(xml, opening)) {
+          depth += 1
+          scan = opening + SP_OPEN.length
+          continue
+        }
+        depth -= 1
+        scan = closing + SP_CLOSE.length
+        if (depth === 0) {
+          end = scan
+          break
+        }
+      }
+      const element = xml.slice(cursor, end)
+      const identity = CNV_PR.exec(element)
+      const name = identity === null ? null : NAME_ATTRIBUTE.exec(identity[0])
+      if (identity !== null && name !== null && !index.has(name[1]!)) {
+        const id = ID_ATTRIBUTE.exec(identity[0])
+        index.set(name[1]!, { start: cursor, end, ...(id === null ? {} : { id: Number(id[1]) }) })
+      }
+    }
+    cursor = xml.indexOf(SP_OPEN, end)
+  }
+  return index
+}
+
 /** Replace the `<p:sp>` named `shapeName` in one slide part; throws when absent. */
 export function replaceSlideShape(slideXml: string, shapeName: string, replacementXml: string): string {
   const located = locateShape(slideXml, shapeName)
@@ -491,6 +547,49 @@ export function replaceSlideShape(slideXml: string, shapeName: string, replaceme
       'PPT_CREATE_INVALID_PACKAGE',
       `slide XML has unbalanced p:sp elements after rewriting shape ${shapeName}`
         + ` (${openings} open, ${closings} closed)`,
+    )
+  }
+  return replaced
+}
+
+/**
+ * Rewrites every planned shape on one slide. The index is built once, the
+ * free id cursor is computed once, and the replacements are spliced from the
+ * end of the slide backwards so earlier offsets stay valid. Output is
+ * byte-identical to replacing the shapes one at a time in plan order.
+ */
+function rewriteSlideShapes(xml: string, specs: readonly ShapeSpec[]): string {
+  if (specs.length === 0) return xml
+  const index = indexShapes(xml)
+  let nextId = nextShapeId(xml)
+  const edits = new Map<LocatedShape, { xml: string; id: number }>()
+  for (const spec of specs) {
+    const located = index.get(escapeXmlAttribute(spec.id))
+    if (located === undefined) {
+      throw new PptError('PPT_CREATE_INVALID_PACKAGE', `no shape named ${spec.id} in slide XML`)
+    }
+    const previous = edits.get(located)
+    let shapeId: number
+    if (previous !== undefined) shapeId = previous.id
+    else if (located.id !== undefined) shapeId = located.id
+    else {
+      shapeId = nextId
+      nextId += 1
+    }
+    edits.set(located, { xml: shapeXml(spec, shapeId), id: shapeId })
+  }
+  let replaced = xml
+  for (const [located, edit] of [...edits.entries()].sort((left, right) => right[0].start - left[0].start)) {
+    replaced = `${replaced.slice(0, located.start)}${edit.xml}${replaced.slice(located.end)}`
+  }
+  // A bad slice would corrupt every following element, so the result has to
+  // prove it still holds exactly as many p:sp openings as closings.
+  const openings = countShapeStarts(replaced)
+  const closings = countOccurrences(replaced, SP_CLOSE)
+  if (openings !== closings) {
+    throw new PptError(
+      'PPT_CREATE_INVALID_PACKAGE',
+      `slide XML has unbalanced p:sp elements after rewriting shapes (${openings} open, ${closings} closed)`,
     )
   }
   return replaced
@@ -514,14 +613,9 @@ export function rewritePptxSlideShapes(data: Uint8Array, plans: ReadonlyMap<numb
       const specs = page === undefined ? undefined : targets.get(page)
       if (page === undefined || specs === undefined) return undefined
       rewritten.add(page)
-      let xml = strFromU8(read())
-      for (const spec of specs) {
-        // Reusing the placeholder's id keeps the slide's id space unchanged;
-        // an unidentifiable placeholder gets a fresh id above the current max.
-        const shapeId = locateShape(xml, spec.id)?.id ?? nextShapeId(xml)
-        xml = replaceSlideShape(xml, spec.id, shapeXml(spec, shapeId))
-      }
-      return strToU8(xml)
+      // Reusing the placeholder's id keeps the slide's id space unchanged;
+      // an unidentifiable placeholder gets a fresh id above the current max.
+      return strToU8(rewriteSlideShapes(strFromU8(read()), specs))
     },
   })
   for (const page of targets.keys()) {

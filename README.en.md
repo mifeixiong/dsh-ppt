@@ -37,13 +37,13 @@ Tired of spending hours searching for templates, aligning text boxes, and tweaki
 **DSH PPT brings presentation making back to what matters — your content:**
 
 - **Full authoring workflow by default**: plan with `ppt_outline`, validate the slide design with `html_create`, export editable PowerPoint with `ppt_create`, and review the rendered deck. Use an authored SVG for freeform vector artwork.
-- ✏️ **Revise one page, not the file**: `ppt_update(pages=[...])` re-lays out only the pages you edited and splices their OOXML into the existing deck — every other page keeps its exact bytes, including edits you made in PowerPoint. `deck-patch.json` records per-page before/after hashes and the media deltas; a page-count change falls back to a full rebuild and reports `mode=full`.
+- ✏️ **Revise one page — or edit one element in place**: `ppt_update(element_edits=[...])` edits text, colour, fill and position/size of existing PPTX elements directly (no reference deck is rebuilt; only the slides whose XML actually changed are rewritten, and your hand edits plus untouched pages keep their exact bytes; `mode=element-edit`). For structural changes, `ppt_update(pages=[...])` re-lays out only the pages you edited and splices their OOXML into the existing deck. `deck-patch.json` records the evidence; a page-count change falls back to a full rebuild (`mode=full`).
 - 🧩 **SVG lane: vector art becomes native shapes**: hand `ppt_create` a constrained SVG (`<path>`, `<polygon>`, `<rect rx>`, gradients, dashes, arrowheads, text, images) and every leaf is translated into DrawingML — freeforms become `custGeom`, gradients become in-shape `gradFill`, arrowheads become `headEnd`/`tailEnd`, and text is placed from its authored baseline using real font metrics. No browser, no rasterising, and the result stays editable in PowerPoint. Format, contract and limits: [docs/svg-lane.md](docs/svg-lane.md) (Chinese).
 - 📝 **Truly Native & Editable**: Generates standard `.pptx` files rather than whole-page images. Texts, shapes, and charts can be freely edited and adjusted in Microsoft PowerPoint, Apple Keynote, or WPS.
 - 🎨 **Professional Aesthetics & Layouts**: No more cookie-cutter templates. AI intelligently tailors color schemes, typography hierarchies, and page compositions for a polished business look.
-- 🎭 **13 Built-in Themes**: Each theme is a verified design recipe — colours drawn from IBM Carbon, Tailwind, Radix and Microsoft Fluent 2, gradients adapted from curated Color Hunt and uiGradients palettes, font roles drawn from the plugin's approved registry with the final fonts resolved or deterministically substituted by `ppt_outline` against what is installed on this machine, plus motion rhythm, type treatment, signature device, anti-patterns and per-page layout notes. A library of 15 generative SVG motifs (concentric circles, halftone, HUD, tick circle, barcode, waves, dot matrix, polygon mesh, contours, wireframe globe, rays and more) renders in the theme palette on demand. Techwear Signal (`techwear-signal`) is the industrial three-layer overprint: paper-white grid and registration crosses at L1, signal-yellow slabs with duotone photos and halftone or checkerboard bands at L2, cropped mega titles and coordinate micro-labels at L3. Pick one with `ppt_themes`; every palette and gradient is checked against WCAG AA (≥4.5:1) by machine, and the page ground (including native gradients) survives into the PPTX.
+- 🎭 **13 Built-in Themes**: Each theme is a verified design recipe — colours drawn from IBM Carbon, Tailwind, Radix and Microsoft Fluent 2, gradients adapted from curated Color Hunt and uiGradients palettes, font roles drawn from the plugin's approved registry with the final fonts resolved or deterministically substituted by `ppt_outline` against what is installed on this machine, plus motion rhythm, type treatment, signature device, anti-patterns and per-page layout notes. A library of 17 generative SVG motifs (concentric circles, halftone, HUD, tick circle, barcode, waves, dot matrix, polygon mesh, contours, wireframe globe, rays, checkerboard, hazard stripe and more) renders in the theme palette on demand. Techwear Signal (`techwear-signal`) is the industrial three-layer overprint: paper-white grid and registration crosses at L1, signal-yellow slabs with duotone photos and halftone or checkerboard bands at L2, cropped mega titles and coordinate micro-labels at L3. Pick one with `ppt_themes`; every palette and gradient is checked against WCAG AA (≥4.5:1) by machine, and the page ground (including native gradients) survives into the PPTX.
 - 📈 **Smart Charts & Curated Visuals**: Automatically searches for royalty-free commercial images and plots high-resolution data charts using Python, replacing walls of text with engaging visuals.
-- 👁️ **AI Closed-Loop Visual Review**: The AI renders and visually inspects the generated PPT, proactively detecting and fixing text overflows, overlapping elements, or layout flaws.
+- 👁️ **AI Closed-Loop Visual Review**: The AI renders and visually inspects the generated PPT, proactively detecting and fixing text overflows, overlapping elements, or layout flaws. `ppt_create` / `ppt_image(refresh_quality=true)` / `ppt_update` write or refresh the starter `visual-review.template.json`; `ppt_create(overwrite=true)` builds the new deck in temporary files first and validates it, rolling back the existing PPTX, `report.json`, `visual-review.json`, previews / contact sheets / high-risk previews, and template when the rebuild fails, and cleaning up backups only on success. Before the HTML lane resets an authored review it archives it as `visual-review.previous.json`.
 - ⚖️ **Refactoring UI Law Engine**: nine machine-checkable rules drawn from *Refactoring UI*'s hierarchy, colour and typography laws and calibrated for slides (seven map straight to book rules; the type-size and font-family ceilings are plugin conventions) — three text colours, no grey on a coloured field, 4.5:1 / 3:1 contrast, measure, line-height, weight floor, size and family ceilings, and all-caps tracking, measured on every re-rendered page. `html_create` returns `RUI_*` diagnostics in `design_findings` / `warnings` and writes them to `design-validation.json`; three judgement items stay with the AI visual review. Rules, thresholds and review probes: [design-rules.md](docs/design-rules.md) (the document is in Chinese).
 - ✨ **Slide Motion**: Per-page entrance animation for text and shapes — 29 effects covering fades, fly-ins, zooms, spins, and wipes, with per-paragraph builds, click-step sequencing, and slide transitions.
 - 🔤 **Any Installed Font**: The built-in font table is no longer the limit. The plugin enumerates every font on the machine (with PANOSE, pitch/family byte, charset, and embedding permission) and can install a font file into the current user's font directory in one step.
@@ -90,10 +90,13 @@ dsh --profile headless "Create a 6-page AI project quarterly review and roadmap 
 
 `dsh --profile headless "..."` keeps DSH's stock headless runner: stdin tasks, `--json`, `--session-id`, `--permission-mode` / `--approval-policy`, `--add-dir`, output, and exit codes all belong to it; this plugin no longer replaces or takes over any of them. A headless session is not composed through the preset registry (DSH 0.4's stock runner creates its Agent without an agent preset and refuses to adopt a Session that records one); headless-only host-plane rows in `cordis.patch.yml` supply the same tool surface — persona, `ask_user_question`, the `ppt-tools` row, and the `tool-todo` / `tool-web` config. The `@mifeixiong/dsh-ppt/headless` bridge listens on `agent/created` (skipping subagents): it mounts `ppt-tools` in each top-level Agent's scope, then verifies the visible surface (`PPT_MODE_TOOL_NAMES` plus the host PTC transport `run_code`; `web_search` is treated as route-gated and may be absent). A mismatch raises `PPT_CAPABILITY_UNAVAILABLE`, which the stock runner reports through its failure path and exits with code 1. The Session records no `agent-preset/selected`, so `--session-id` can resume a headless-created Session. Web keeps its own preset registry and `standard` default, with the PPT preset selectable as usual. Headless exposes the 23 core tools and no Office document lane.
 
+For `ppt_image` to launch native Keynote / PowerPoint rendering in headless or CI, set `nativeRenderApproval: allow` in the profile's `ppt` row config (the default `ask` requests host approval on every call and is denied where no interactive approval is available; see [Windows headless PowerPoint render troubleshooting](#windows-headless-powerpoint-render-troubleshooting)).
+
 #### Generation path: design, export, review
 - **Default (HTML):** use `ppt_outline`, author the slides, run `html_create`, and export with `ppt_create(html_path, ...)`. For long decks, pass a `draft_path` to validate an HTML draft written in the artifact directory.
 - **Vector design (SVG):** author a constrained SVG and pass `svg_path` instead. The outline alone is not a design source.
-- **Review:** inspect the rendered PowerPoint and its contact sheets before delivery. Use `ppt_image(refresh_quality=true)` when the conversion report has no final renders, record the visual review, and finalize. Report the actual verification status if rendering is unavailable.
+- **Review:** inspect the rendered PowerPoint and its contact sheets before delivery. Use `ppt_image(refresh_quality=true)` when the conversion report has no final renders, author `visual-review.json` from `visual-review.template.json` (`status` is `passed` / `failed` / `not_available`; `findings` look like `{"page":1,"severity":"error","message":"..."}`; `reviewed_assets` covers every contact sheet and high-risk preview), and finalize. `passed` additionally requires `report.json`'s `render_status === "passed"`, a non-empty `reviewed_assets` list covering every contact sheet and high-risk preview, and no `error` findings. Report the actual verification status if rendering is unavailable.
+- **Safe overwrite:** `ppt_create` defaults to `overwrite: false` and refuses to replace an existing PPTX (`PPT_OUTPUT_EXISTS`); with `overwrite: true` the new deck, report, and review are built in temporary files and validated against whichever quality layers are available on this machine (the structural layer must pass; render / automatic visual may be `not_available`, which is not a guarantee of visual quality). On success the PPTX, `report.json`, and (HTML lane) `visual-review.json` plus an archived `visual-review.previous.json` commit as one transaction; on failure they roll back in reverse order and the previous `preview/pptx`, contact sheets, high-risk previews, and `visual-review.template.json` are restored. Backups are cleaned up only after a successful commit. Before resetting `visual-review.json`, the HTML lane archives an existing non-template review as `visual-review.previous.json` (template placeholders are not archived); the SVG lane never writes or resets `visual-review.json`.
 
 ## Dependencies and requirements
 
@@ -131,6 +134,27 @@ Every dependency except `happy-dom` is imported statically at module top level. 
 
 **A Python analysis runtime.** Only the `python` tool needs it, for data charts and image processing. The executable defaults to `python` on Windows and `python3` on macOS and Linux, and can be overridden with the `pythonExecutable` option. `matplotlib`, `Pillow`, and `opencv-python` must already be installed: the first execution for a given executable and workspace runs an `import matplotlib, PIL, cv2` pre-flight (a success is cached, a failure is not, so the next call retries) and fails with `PYTHON_DEPENDENCY_MISSING` otherwise. The environment is pinned to `MPLBACKEND=Agg`, so nothing opens a window.
 
+### Plugin configuration (Config)
+
+The Config of the `@mifeixiong/dsh-ppt` host row (`src/index.ts`):
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `presetId` | `ppt` | Preset id the headless bridge verifies |
+| `pythonExecutable` | `python` on Windows / `python3` elsewhere | Interpreter used by the `python` tool |
+| `browserExecutable` | empty (auto-detect) | Chromium-based browser executable |
+| `fontDirs` | `[]` | Extra font directories appended to the system directories |
+| `outputRoot` | `ppt-output` | Artifact output root |
+| `nativeRenderApproval` | `ask` | Whether `ppt_image` asks the host before launching a native app (Keynote / PowerPoint): `ask` (default, per-call approval) or `allow` (grant directly; suited to headless / CI) |
+
+To allow native rendering in headless / CI, add config to the `ppt` row in the profile's `cordis.patch.yml`:
+
+```yaml
+- id: ppt
+  config:
+    nativeRenderApproval: allow
+```
+
 ### External programs and fallback order
 
 | Program | Used for | Windows | macOS | Linux | Behaviour when missing |
@@ -155,7 +179,7 @@ Re-render order with `backend=auto`:
 
 When no candidate is available the plugin does **not** throw: `ppt_image` returns `not_available`, the quality report sets `render_status: not_available` and appends a `RENDERER_NOT_AVAILABLE` warning, and the automatic visual layer becomes `not_available` too. In other words, a deck is still produced without a renderer — just with no per-page rendering evidence.
 
-The `ppt_image` `backend` enum is trimmed to the current platform (Linux, for example, only offers `libreoffice` / `auto`). The plugin asks the user for approval through `tools/pre-execute` only when the call would actually launch a native application (Keynote or PowerPoint, and only when that application exists on this machine); LibreOffice renders headless inside the sandbox and triggers no such approval.
+The `ppt_image` `backend` enum is trimmed to the current platform (Linux, for example, only offers `libreoffice` / `auto`). The plugin asks the user for approval through `tools/pre-execute` only when the call would actually launch a native application (Keynote or PowerPoint, and only when that application exists on this machine); LibreOffice renders headless inside the sandbox and triggers no such approval. Setting `nativeRenderApproval: allow` skips that approval (for headless / CI; see [Plugin configuration](#plugin-configuration-config)).
 
 ### Network and privacy
 
@@ -184,6 +208,20 @@ Every other capability — PPTX generation, font parsing and subsetting, re-rend
 | Python charts and image processing | `python` plus matplotlib / Pillow / opencv-python | `python3` plus the same | `python3` plus the same | Throws `PYTHON_DEPENDENCY_MISSING` |
 | System font directories | `%SystemRoot%\Fonts`, `%LOCALAPPDATA%\Microsoft\Windows\Fonts` | `/System/Library/Fonts`, `/System/Library/Fonts/Supplemental`, `/System/Library/AssetsV2/com_apple_MobileAsset_Font7`, `...Font8`, `/Library/Fonts`, `~/Library/Fonts` | `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`, `~/.fonts` | The `fontDirs` option **appends** to this list; declaring an uninstalled approved primary font in the HTML throws `PPT_DEPENDENCY_MISSING` |
 | Font installation (custom fonts) | Copied into `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, then registered under HKCU with `reg.exe` | Copied into `~/Library/Fonts` | Copied into `~/.local/share/fonts`, then a best-effort `fc-cache -f` | Affects only the availability of custom fonts, never deck generation; on Windows a missing `reg.exe` fails that step |
+
+### Performance and resource limits
+
+- **Font discovery cache**: `discoverRegisteredFonts` caches results by a signature of font-directory mtimes (up to 8 entries); adding or removing a font changes the signature and rescans, so repeated `ppt_outline` calls stop reopening every font file.
+- **SVG shape rewriting**: each slide builds one `<p:sp>` name index and splices replacements from the end backwards, instead of rescanning the whole page per shape; the output is byte-identical to replacing shapes one at a time.
+- **PPTX quality analysis**: the structural, image, and CJK checks in `report.json` share one ZIP decompression; extraction is capped at 64 MiB per entry and 256 MiB total (exceeding throws `PPT_RESOURCE_LIMIT`); per-page image analysis is limited to 4 concurrent workers.
+- **Python pre-flight**: a successful check is cached per executable + workspace; failures are not cached.
+
+### Windows headless PowerPoint render troubleshooting
+
+- `ppt_image` asks for approval through `tools/pre-execute` only when the call would actually launch a native application (Keynote / PowerPoint, and only when that application exists on this machine); headless / CI has no interactive approval, so first set `nativeRenderApproval: allow` in the profile's `ppt` row config (see [Plugin configuration](#plugin-configuration-config)).
+- When the message mentions `windows-acl-run`, `grantWrite`, `Win32` 5 (`Win32 5`), or access denied / EACCES / EPERM, the sandbox ACL denied the write grant: rerun with `--permission-mode danger-full-access`, use a writable workspace, or inspect the ACL of the artifact directory and its ancestors.
+- When the message mentions a refused approval (approval / denied by host / user): set `nativeRenderApproval: 'allow'` or run an interactive profile and complete the approval.
+- `ppt_image` appends these remediation hints to each failed attempt's `message`; without PowerPoint the fallback order tries LibreOffice (which needs both `soffice` and `pdftoppm`).
 
 ### Pre-flight checks
 
@@ -271,7 +309,7 @@ The plugin ships 13 design themes. A theme is not a shell template — it is a *
 | `moss-annual` | Moss annual | annual report, ESG disclosure, long-horizon plan | `#F7F9F1` / `#14200F` | `#3F6B2E` | Sage Wash |
 | `techwear-signal` | Techwear signal | streetwear launch, brand visual proposal, event key visual | `#F2F0E8` / `#0A0A0A` | `#111111` | — |
 
-`techwear-signal` (Techwear Signal) is the one theme organised as a **three-layer overprint**: L1 is a paper-white or ink-black field with a 1px grid, registration crosses and edge ticks; L2 is signal-yellow `#F5D400` square slabs plus yellow-black duotone or hard-contrast black-and-white photos, edged with halftone dot fields or checkerboard bands; L3 is cropped mega titles, 240px index numerals, 12-16px coordinate micro-labels, arrows and barcode strips. It deliberately rejects Swiss-style calm whitespace: every layer is flat colour stacked on flat colour.
+`techwear-signal` (Techwear Signal) is the one theme organised as a **three-layer overprint**: L1 is a paper-white or ink-black field with a 1px grid, registration crosses and edge ticks; L2 is signal-yellow `#F5D400` square slabs plus yellow-black duotone or hard-contrast black-and-white photos, edged with halftone dot fields or checkerboard bands; L3 is cropped mega titles, 240px index numerals, 12-16px coordinate micro-labels, arrows and barcode strips. It deliberately rejects Swiss-style calm whitespace: every layer is flat colour stacked on flat colour. Its permitted `motifs` are `halftone-dots`, `square-grid`, `barcode`, and `checkerboard`.
 
 Colours are not improvised: every palette traces to a published design system or public palette source (IBM Carbon, Tailwind, Radix, Microsoft Fluent 2, Color Hunt, uiGradients) and the code records that origin in `palette_source`. Gradients start from uiGradients ideas but are re-toned to the theme; a re-toned gradient is renamed (Indigo Bliss, Crimson Dusk, Royal Azure, Sage Wash) and its `note` names the source. Each theme also carries an **inverted accent**, because one accent cannot clear 4.5:1 on both a light and a dark ground — that is a property of colour, not a preference — so the per-page plan says which one that page uses.
 
@@ -302,11 +340,13 @@ A call with `theme_id` returns only that theme's full recipe (`theme`, plus opti
 
 ### Generative decoration motifs
 
-Decoration is no longer limited to circles, lines and rectangles. `ppt_themes(theme_id, motif_id=...)` renders 15 self-contained SVG families in the theme palette and returns `svg_base` (light group) and `svg_inverse` (inverted group):
+Decoration is no longer limited to circles, lines and rectangles. `ppt_themes(theme_id, motif_id=...)` renders 17 self-contained SVG families in the theme palette and returns `svg_base` (light group) and `svg_inverse` (inverted group):
 
-concentric circles · halftone dots · HUD lines · tick circle · barcode · wave texture · repeating lines · dot matrix · polygon mesh · contour lines · common shapes · nested polygons · wireframe globe · square grid · radial rays
+concentric circles · halftone dots · HUD lines · tick circle · barcode · wave texture · repeating lines · dot matrix · polygon mesh · contour lines · common shapes · nested polygons · wireframe globe · square grid · radial rays · checkerboard · hazard stripe
 
 The generation principle matches the reference pattern tools: **deterministic geometry + the theme palette + scalable SVG**, not random bitmaps. Each motif uses only `circle / line / rect / path / polygon` — no filter, mask, pattern, foreignObject, script or external reference — so it passes the HTML whitelist and stays vector inside the PPTX. One motif per page at most, in a corner, edge or background layer, never behind body copy; two or three pages per deck is enough.
+
+The two new motifs: `checkerboard` (640×360, a 40px checker grid with one deterministic accent cell every 29 filled squares) and `hazard-stripe` (640×360, 45° diagonal stripes on a 56px pitch with one accent stripe in every five); both use only `rect` / `line` primitives and enter the PPTX as vectors.
 
 Passing `theme_id` to `ppt_outline` checks conformance and reports every drift instead of passing silently: `THEME_PALETTE_DRIFT`, `THEME_ACCENT_REPLACED`, `THEME_TYPOGRAPHY_REPLACED`, `THEME_ACCENT_DRIFT`, `THEME_FONT_DRIFT`, and `THEME_PLAN_MISSING` when a theme was named but no `art_direction` was supplied.
 
@@ -332,6 +372,17 @@ To follow a client brand instead, read its public style guide with `browser_visi
 - Never set grey text on a coloured field, and never approximate it with white at reduced opacity: pick a colour at the field hue that still clears 4.5:1 (3:1 for large text); near-white paper and near-black ink are not "coloured fields"
 - Body copy keeps 45–75 Latin characters (about 20–35 CJK characters) per line, with the machine alert widened to 90 / 50 characters; line-height of at least 1.3× on multi-line body copy; group spacing must exceed the space inside a group; all-caps labels at 20px or below carry at least 0.02em letter-spacing
 - `html_create` measures all nine laws on the re-rendered pages and reports violations as `RUI_*` in `design_findings` / `warnings`; `strict_design` turns them into a validation failure; three judgement items go into the `visual-review.json` checklist. Thresholds and boundaries: [design-rules.md](docs/design-rules.md) (the document is in Chinese)
+
+### Art Direction HTML contract (`data-art-*`)
+
+`html_create` validates each page's Art Direction markers against `design-plan.json`; missing or wrong markers fail validation:
+
+- **Page-level attributes**: `data-art-composition`, `data-art-density`, and `data-art-background` on `.ppt-slide` must match the planned page.
+- **Visual anchor**: when the plan declares an anchor, exactly one `data-art-role="visual-anchor"` is required; when the plan's `kind` is `none`, none is allowed. The anchor must be a **text leaf**, and its area is measured from the element box (`getBoundingClientRect`) — size the element box to meet the plan's `min_area_ratio`; falling short reports `ART_VISUAL_ANCHOR_TOO_SMALL`.
+- **Frames**: the number of `data-art-role="frame"` elements must respect `frame_policy` (`none` 0, `single` at most 1, `grouped` at least 2; a `grouped` page with fewer warns `ART_GROUPED_FRAMES_NOT_REALIZED`).
+- **`data-art-on` is an explicit background declaration, not an on/off switch**: placed on a text leaf, its value is a `#RRGGBB` / `#RGB` colour or a same-page `data-ppt-id` (borrowing the solid background along that element's ancestor chain).
+- **The contrast / grey-on-colour “field”**: solid sibling layers or background layers actually painted below the text leaf count as its field (topmost by z-index and DOM order; fills inside nested wrappers count too; gradient background images and ghost decorations with `opacity < 0.2` are skipped). `data-art-on` overrides the search explicitly.
+- **Layout-repeat detection**: the 4×4 occupancy silhouette (`ART_SILHOUETTE_REPEATED`) excludes ghost layers with `opacity < 0.2`, `data-art-role="frame"` frames, and background images / full-page `svg` motifs covering ≥90% of the slide, so page furniture does not read as a repeated layout.
 
 ## Motion and fonts
 
@@ -382,11 +433,34 @@ To install a font file sitting on disk into the current user's font directory, s
 
 On embedding a font **inside the PPTX file itself**: PowerPoint's native font part (`ppt/fonts/*.fntdata`) is an EOT container holding MicroType Express compressed TrueType data, and this plugin does not generate that format. When fidelity has to survive a machine change, install the font on the target machine with `ppt_fonts`, or ship the font file alongside the artifact and install it there.
 
-## Revising a deck: patch the page, not the file
+## Revising a deck: edit elements in place, or patch only the page
 
 "Change the conversion rate on page 3 to 42%" used to mean re-running everything: a full `ppt_outline` rewrite plus a `ppt_create` relayout of every page — overwriting the page you nudged by hand in PowerPoint last night.
 
-Revisions take a separate path now:
+`ppt_update` now offers two update modes. **Prefer `element_edits` for text, colour and position/size tweaks**; use whole-page replacement only for structural changes (adding or removing elements, re-laying out a page, changing the page count).
+
+### Mode 1: `element_edits` edits existing PPTX elements in place (recommended for tweaks)
+
+```jsonc
+ppt_update({
+  pptx_path: "ppt-output/<topic>/deck.pptx",
+  element_edits: [
+    { page: 3, id: "kpi-value", text: "42%" },
+    { page: 3, id: "headline", replace: { find: "conversion rate", with: "close rate", all: false } },
+    { page: 3, id: "panel-1", fill: "#0A0A0A", text_color: "#F2F0E8" },
+    { page: 3, id: "headline", x: 80, y: 64, w: 900, h: 120 }
+  ]
+})
+```
+
+- Each edit targets a shape by `page` (1-based) and `id` (the PPTX shape name, which is the IR element id / `data-ppt-id`); several fields may be combined in one edit. **Only top-level `<p:sp>` shapes that are direct children of `p:spTree` are matched**: shapes nested inside `p:grpSp` are not supported (their coordinates live in the group's `chOff` / `chExt` space, not the 1280×720 canvas), and targeting a group-child name throws `PPT_UPDATE_ELEMENT_NOT_FOUND`.
+- `text` replaces the whole text (keeping the first paragraph's and first run's formatting; `\n` splits paragraphs); `replace` does a literal `{find, with, all?}` replacement (matched across run boundaries; `all` defaults to false and replaces only the first occurrence; replacement text inherits the formatting of the run where the match starts); `fill` sets `#RRGGBB` or removes the fill with the string `"none"` (the tool schema accepts only these two strings, not `null`); `text_color` recolours every run and paragraph-end run property in the text body; `x` / `y` / `w` / `h` are pixels on the 1280×720 canvas (1px = 9525 EMU).
+- **No reference deck is rebuilt**: the existing package is edited directly, only slides whose XML actually changed are re-encoded, and every other page, master, theme, media part and hand edit in PowerPoint keeps its exact bytes.
+- Mutually exclusive with `pages`, `html_path`, `svg_path`, and `effects`; `outline_path` is optional (when omitted, `outline.json` beside the PPTX is read for page validation if present, and the edit still proceeds when it is not).
+- Returns `mode: "element-edit"`, `updated_pages`, `unchanged_pages`, `edits_applied`, `warnings`; `deck-patch.json` records `source: "element-edit"`, `changes: [{page, id, fields}]`, and warnings. `report.json` is recomputed structurally; `visual-review.json` is **not reset** (only `visual-review.template.json` is refreshed), so re-render and re-review after the edit.
+- A missing top-level shape (including a name that only exists inside a group) throws `PPT_UPDATE_ELEMENT_NOT_FOUND`; an element with no text body, a `replace` that finds nothing, or no runs to colour are recorded in `warnings` instead of failing; when nothing actually changes the package bytes stay identical (`edits_applied: 0`).
+
+### Mode 2: `pages` plus the revised design source (structural changes)
 
 ```
 update outline and page 3 in the design source -> validate -> ppt_update(pages=[3], html_path=...) or pass svg_path
@@ -403,15 +477,32 @@ update outline and page 3 in the design source -> validate -> ppt_update(pages=[
 | `ppt/media/*` | new images admitted by content hash; images nothing references any more are pruned |
 | every other part | **byte-identical** — untouched pages, master, themes, and your own PowerPoint edits |
 
-The result reports `mode` (`patch` / `full`), `updated_pages`, `unchanged_pages` and the media deltas, and writes `deck-patch.json` with each patched page's before/after SHA-256. "Only page 3 changed" is checkable, not a promise.
+The result reports `mode` (`patch` / `full`), `updated_pages`, `unchanged_pages` and the media deltas, and writes `deck-patch.json` with each patched page's before/after SHA-256. "Only page 3 changed" is checkable, not a promise. Whole-page replacement rewrites that page and **may lose hand edits made on it in PowerPoint**; prefer `element_edits` for text, colour and position changes.
 
 Three boundaries:
 
 1. **Page counts cannot change in place.** When the outline and the deck disagree, the whole deck is rebuilt, `mode=full` says so, and `warnings` explains it (inserting or deleting a page is a reflow, not a revision).
 2. **Use the original design source.** Revalidate revised HTML with `html_create`, or pass the revised `svg_path`. Legacy outline-only decks need a design source before updating.
-3. After a revision `report.json` describes the revised package structure. Render and review it again before finalizing; old evidence does not verify changed bytes.
+3. After a revision `report.json` describes the revised package structure. Render and review it again before finalizing; old evidence does not verify changed bytes (a revision refreshes `visual-review.template.json` only and never clears an authored `visual-review.json`).
 
 If the spliced package fails structural validation, `ppt_update` refuses that patch and falls back to a full rebuild (`mode=full`), explaining why in `warnings` — the caller still receives a valid PPTX instead of a hard failure.
+
+## The visual review file: start from the template
+
+`ppt_create`, `ppt_image(refresh_quality=true)`, and `ppt_update` write or refresh `visual-review.template.json` in the artifact directory (`status: "not_performed"`, with the checklist and empty `reviewed_assets` / `findings`). Copy it to `visual-review.json` and fill it in:
+
+| Field | Requirement |
+| :--- | :--- |
+| `version` | Literal `1` |
+| `status` | `passed` / `failed` / `not_available` (`not_performed` means unfinished; finalize rejects it and lists the allowed enum) |
+| `checklist` | String array, 1–500 characters per entry, at most 120 entries (base checks + design probes + per-page Art Direction items) |
+| `reviewed_assets` | Workspace-relative path array, at most 200 entries, every path must exist; `passed` requires it to be non-empty and to cover every path in `report.json`'s `artifacts.contact_sheets` and `artifacts.high_risk_previews` |
+| `findings` | `{page?, severity: "warning" \| "error", message}` array, at most 500 entries; `passed` cannot contain an `error` |
+| `completed_at` | Optional ISO datetime with offset |
+
+Additional requirements for `status: "passed"`: `report.json`'s `render_status === "passed"` (the current deck has a usable render), a non-empty `reviewed_assets` list covering every path in `artifacts.contact_sheets` and `artifacts.high_risk_previews`, and no `error` findings.
+
+When `ppt_create(finalize_visual_review=true)` fails validation, the error repeats the full schema and `status` enum so the file can be fixed directly; it only validates the review and recomputes the four layers without rebuilding the PPTX, so it is mutually exclusive with a non-empty `effects` array. The HTML lane's `ppt_create` and `ppt_image(refresh_quality=true)` write a starter `visual-review.json` (`status` is `not_performed` / `not_available`); before resetting, an existing `visual-review.json` that is not a template placeholder (`status: "not_performed"` with empty `reviewed_assets` / `findings`) is archived as `visual-review.previous.json`. The SVG lane and `ppt_update`'s structural pass only refresh the template and `report.json`, never writing or resetting an authored `visual-review.json`.
 
 ## Office document lane: ship the attachments with the deck
 
@@ -463,6 +554,8 @@ Two boundaries worth knowing:
 Each completed task creates a standalone folder inside `ppt-output/`:
 
 - 📄 **`deck.pptx`**: The final native PPT file. Double-click to open in PowerPoint, Keynote, or WPS for presentation or direct editing.
+- 🧾 **`outline.json` / `design-plan.json` / `deck.html` (or `deck.svg`)**: the content plan, the Art Direction, and the editable design source.
+- 📊 **`report.json`**: the machine quality report (structural, render, automatic visual, and model visual layers); **`visual-review.template.json`** is the starter review template, **`visual-review.json`** is the completed review (the last authored non-template review replaced by the HTML lane is archived as **`visual-review.previous.json`**), and **`deck-patch.json`** records the revision mode, pages, and edit details.
 - 🖼️ **`preview/`**: High-resolution image previews of each slide, convenient for quick mobile browsing and sharing.
 - 📁 **`assets/`**：Image assets and charts used in the deck, complete with attribution and license tracking.
 
@@ -492,7 +585,7 @@ Yes! The output is a standard <code>.pptx</code> file. You can enter presenter m
 <details>
 <summary><b>Q: How can I adjust slides if I want changes?</b></summary>
 You have two flexible options:
-1. **Chat with AI**: Ask the AI directly in the conversation (e.g., "Change slide 3 to a bar chart comparison", "Switch theme color to navy blue");
+1. **Chat with AI**: Ask the AI directly in the conversation (e.g., "Change the slide 3 headline to ..." or "Change slide 3 to a bar chart comparison"); for text, colour, and position/size tweaks the plugin edits in place with `ppt_update(element_edits=[...])`, preserving other pages and hand edits, while structural changes re-lay out whole pages;
 2. **Edit Locally**: Open <code>deck.pptx</code> directly and modify text, swap images, or tweak layouts like any standard slide deck.
 </details>
 

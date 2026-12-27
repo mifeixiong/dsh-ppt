@@ -3,7 +3,7 @@ import { copyFile, readFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import type { SandboxProvider } from '@deepseek-ai/dsh-sandbox'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8 } from 'fflate'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { atomicWriteJson } from './atomic.ts'
@@ -11,7 +11,7 @@ import { artDirectionFindings, artDirectionReviewChecklist, type ArtDirection, t
 import { DESIGN_REVIEW_PROBES } from './design-rules.ts'
 import { PptError, throwIfAborted } from './errors.ts'
 import { DEFAULT_LIMITS, boundedInteger } from './limits.ts'
-import { inspectPptxPackage } from './pptx.ts'
+import { inspectPptxPackage, unzipPptxPackage } from './pptx.ts'
 import { PptImageRuntime, pptxPageCount } from './ppt-image.ts'
 import { resolveWorkspacePath, workspaceRelative } from './paths.ts'
 import type { SessionOwner } from './session-resources.ts'
@@ -95,6 +95,82 @@ export const visualReviewSchema = z.object({
   completed_at: z.iso.datetime({ offset: true }).optional(),
 }).strict()
 
+/**
+ * Human- and model-readable shape of visual-review.json. The apply step's
+ * errors repeat it so a caller that only sees the message can still author a
+ * valid review without reading this module.
+ */
+export const VISUAL_REVIEW_SCHEMA_DESCRIPTION = [
+  'Expected visual-review.json shape:',
+  '{"version":1,"status":"passed"|"failed"|"not_performed"|"not_available",',
+  '"checklist":[string],"reviewed_assets":[workspace-relative image paths],',
+  '"findings":[{"page"?:number,"severity":"warning"|"error","message":string}],',
+  '"completed_at"?:"ISO-8601 datetime"}.',
+  'Start from visual-review.template.json in the artifact directory; status "not_performed" means the review is unfinished.',
+  '"passed" additionally requires the report\'s render_status to be "passed", a non-empty reviewed_assets list covering every contact sheet and high-risk preview, and no error findings.',
+].join(' ')
+
+/** A schema-valid starter document for visual-review.json. */
+export function visualReviewTemplate(checklist: readonly string[] = REVIEW_BASE_CHECKS): VisualReviewDocument {
+  return {
+    version: 1,
+    status: 'not_performed',
+    checklist: [...checklist],
+    reviewed_assets: [],
+    findings: [],
+  }
+}
+
+/** True for an unfinished starter review (the template shape), which is not worth archiving. */
+export function isTemplateVisualReview(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const review = value as Partial<VisualReviewDocument>
+  return review.status === 'not_performed'
+    && Array.isArray(review.reviewed_assets) && review.reviewed_assets.length === 0
+    && Array.isArray(review.findings) && review.findings.length === 0
+}
+
+/**
+ * Keep the last authored review before a quality pass resets visual-review.json.
+ * Template-shaped placeholders are ignored; a malformed document is archived
+ * verbatim so a human can still recover it.
+ */
+export async function archiveVisualReview(
+  reviewPath: string,
+  previousPath: string = join(dirname(reviewPath), 'visual-review.previous.json'),
+): Promise<boolean> {
+  let raw: string
+  try {
+    raw = await readFile(reviewPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { parsed = undefined }
+  if (isTemplateVisualReview(parsed)) return false
+  await copyFile(reviewPath, previousPath)
+  return true
+}
+
+/** Cap on concurrent per-page image analyses so large decks do not fan out unboundedly. */
+export const PAGE_ANALYSIS_CONCURRENCY = 4
+
+async function mapLimited<T, R>(items: readonly T[], limit: number, mapper: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next
+      next += 1
+      if (index >= items.length) return
+      results[index] = await mapper(items[index]!, index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 const REVIEW_BASE_CHECKS: readonly string[] = [
   'Inspect every contact sheet for consistency and blank, black, duplicated, or missing pages.',
   'Inspect cover, agenda, data/chart, comparison, ending, and every machine-flagged page at full resolution.',
@@ -136,9 +212,8 @@ function synchronizeStatuses(report: PptQualityReport): void {
   report.overall_status = computeOverallStatus(report)
 }
 
-function structuralFindings(data: Uint8Array, expectedPages: number): QualityFinding[] {
-  inspectPptxPackage(data, expectedPages)
-  const files = unzipSync(data)
+function structuralFindings(data: Uint8Array, files: Record<string, Uint8Array>, expectedPages: number): QualityFinding[] {
+  inspectPptxPackage(data, expectedPages, files)
   const findings: QualityFinding[] = []
   for (let page = 1; page <= expectedPages; page += 1) {
     const xml = strFromU8(files[`ppt/slides/slide${page}.xml`]!)
@@ -163,8 +238,7 @@ function structuralFindings(data: Uint8Array, expectedPages: number): QualityFin
   return findings
 }
 
-async function imageQualityFindings(data: Uint8Array, expectedPages: number, signal?: AbortSignal): Promise<QualityFinding[]> {
-  const files = unzipSync(data)
+async function imageQualityFindings(files: Record<string, Uint8Array>, expectedPages: number, signal?: AbortSignal): Promise<QualityFinding[]> {
   const findings: QualityFinding[] = []
   for (let page = 1; page <= expectedPages; page += 1) {
     throwIfAborted(signal)
@@ -269,8 +343,7 @@ interface TextRegion {
   height: number
 }
 
-function cjkTextRegions(data: Uint8Array, expectedPages: number): TextRegion[] {
-  const files = unzipSync(data)
+function cjkTextRegions(files: Record<string, Uint8Array>, expectedPages: number): TextRegion[] {
   const regions: TextRegion[] = []
   for (let page = 1; page <= expectedPages; page += 1) {
     const xml = strFromU8(files[`ppt/slides/slide${page}.xml`]!)
@@ -316,14 +389,14 @@ async function regionEdgeCount(path: string, region: TextRegion): Promise<number
 }
 
 async function cjkRenderFindings(
-  pptx: Uint8Array,
+  files: Record<string, Uint8Array>,
   htmlPreviews: string[],
   pptxPreviews: string[],
   expectedPages: number,
   signal?: AbortSignal,
 ): Promise<QualityFinding[]> {
   const byPage = new Map<number, TextRegion[]>()
-  for (const region of cjkTextRegions(pptx, expectedPages)) byPage.set(region.page, [...(byPage.get(region.page) ?? []), region])
+  for (const region of cjkTextRegions(files, expectedPages)) byPage.set(region.page, [...(byPage.get(region.page) ?? []), region])
   const findings: QualityFinding[] = []
   for (const [page, regions] of byPage) {
     throwIfAborted(signal)
@@ -463,12 +536,17 @@ export class QualityRuntime {
       artifacts: { html_previews: htmlPreviews, pptx_previews: [], contact_sheets: [], high_risk_previews: [], visual_review: workspaceRelative(workspace, visualReviewPath) },
       ...(conversion === undefined ? {} : { conversion }),
     }
+    let pptxFiles: Record<string, Uint8Array> | undefined
     try {
       const bytes = new Uint8Array(await readFile(pptxPath))
       report.pptx_sha256 = createHash('sha256').update(bytes).digest('hex')
+      // Decompress the archive exactly once and reuse the entries for every
+      // structural, image, and CJK check below.
+      const files = unzipPptxPackage(bytes)
+      pptxFiles = files
       report.layers.structural.findings = [
-        ...structuralFindings(bytes, expectedPages),
-        ...await imageQualityFindings(bytes, expectedPages, signal),
+        ...structuralFindings(bytes, files, expectedPages),
+        ...await imageQualityFindings(files, expectedPages, signal),
       ]
       report.layers.structural.status = report.layers.structural.findings.some(item => item.severity === 'error') ? 'failed' : 'passed'
     } catch (error) {
@@ -500,18 +578,18 @@ export class QualityRuntime {
       report.artifacts.pptx_previews = rendered.image_paths
       report.artifacts.contact_sheets = rendered.contact_sheet_paths
       try {
-        const analyses = await Promise.all(report.artifacts.pptx_previews.map((path, index) => analyzePage(join(workspace, path), index + 1, signal)))
+        const analyses = await mapLimited(report.artifacts.pptx_previews, PAGE_ANALYSIS_CONCURRENCY, (path, index) => analyzePage(join(workspace, path), index + 1, signal))
         report.layers.automatic_visual.pages = analyses.map(item => item.metrics)
         // Comparisons need a page-for-page HTML preview set. Without one the
         // rendered pages are still analysed; only the drift and glyph-coverage
         // checks are out of scope.
         const comparable = htmlPreviews.length === expectedPages
         const comparisons = comparable
-          ? await Promise.all(report.artifacts.pptx_previews.map((path, index) => compareImages(join(workspace, htmlPreviews[index]!), join(workspace, path), index + 1, signal)))
+          ? await mapLimited(report.artifacts.pptx_previews, PAGE_ANALYSIS_CONCURRENCY, (path, index) => compareImages(join(workspace, htmlPreviews[index]!), join(workspace, path), index + 1, signal))
           : []
-        const cjkFindings = comparable
+        const cjkFindings = comparable && pptxFiles !== undefined
           ? await cjkRenderFindings(
-            new Uint8Array(await readFile(pptxPath)),
+            pptxFiles,
             htmlPreviews.map(path => join(workspace, path)),
             report.artifacts.pptx_previews.map(path => join(workspace, path)),
             expectedPages,
@@ -544,6 +622,11 @@ export class QualityRuntime {
       }
     }
     synchronizeStatuses(report)
+    // The template is a starter next to the report; it never replaces an
+    // authored visual-review.json. Before this pass resets that file, keep the
+    // last authored review as visual-review.previous.json.
+    await archiveVisualReview(visualReviewPath)
+    await atomicWriteJson(join(artifactRoot, 'visual-review.template.json'), visualReviewTemplate(review.checklist), { overwrite: true })
     await atomicWriteJson(visualReviewPath, review, { overwrite: true })
     await atomicWriteJson(reportPath, report, { overwrite: true })
     return report
@@ -581,6 +664,7 @@ export class QualityRuntime {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     const designFindings = designPlan === undefined ? [] : artDirectionFindings(designPlan)
+    const reviewTemplate = visualReviewTemplate(buildReviewChecklist(designPlan))
     const report: PptQualityReport = {
       version: 1, machine_owned: true, generated_at: new Date().toISOString(), pptx_path: workspaceRelative(workspace, pptxPath),
       structural_status: 'not_performed', render_status: 'not_performed', automatic_visual_status: 'not_performed',
@@ -611,9 +695,10 @@ export class QualityRuntime {
     try {
       const bytes = new Uint8Array(await readFile(pptxPath))
       report.pptx_sha256 = createHash('sha256').update(bytes).digest('hex')
+      const files = unzipPptxPackage(bytes)
       report.layers.structural.findings = [
-        ...structuralFindings(bytes, expectedPages),
-        ...await imageQualityFindings(bytes, expectedPages, signal),
+        ...structuralFindings(bytes, files, expectedPages),
+        ...await imageQualityFindings(files, expectedPages, signal),
       ]
       report.layers.structural.status = report.layers.structural.findings.some(item => item.severity === 'error') ? 'failed' : 'passed'
     } catch (error) {
@@ -621,6 +706,10 @@ export class QualityRuntime {
       report.layers.structural.findings.push({ code: 'STRUCTURE_INVALID', severity: 'error', message: error instanceof Error ? error.message : String(error) })
     }
     synchronizeStatuses(report)
+    // Refresh the starter template only. An authored visual-review.json is
+    // never touched by a structural pass: a deck edit must not erase review
+    // evidence, even when the new deck needs a fresh review.
+    await atomicWriteJson(join(artifactRoot, 'visual-review.template.json'), reviewTemplate, { overwrite: true })
     await atomicWriteJson(reportPath, report, { overwrite: true })
     return report
   }
@@ -638,10 +727,12 @@ export async function applyVisualReview(workspace: string, reportPathInput: stri
     throw new PptError('PPT_QUALITY_FAILED', 'quality report does not match the current PPTX bytes; run ppt_image with refresh_quality=true')
   }
   const parsed = visualReviewSchema.safeParse(JSON.parse(await readFile(reviewPath, 'utf8')))
-  if (!parsed.success) throw new PptError('PPT_QUALITY_FAILED', 'visual-review.json does not match the required schema', { details: parsed.error.flatten() })
+  if (!parsed.success) {
+    throw new PptError('PPT_QUALITY_FAILED', `visual-review.json does not match the required schema. ${VISUAL_REVIEW_SCHEMA_DESCRIPTION}`, { details: parsed.error.flatten() })
+  }
   const review: VisualReviewDocument = parsed.data
   if (review.version !== 1 || !['passed', 'failed', 'not_available'].includes(review.status)) {
-    throw new PptError('PPT_QUALITY_FAILED', 'visual-review.json has not been completed with a valid status')
+    throw new PptError('PPT_QUALITY_FAILED', `visual-review.json has not been completed with a valid status (status must be one of: passed, failed, not_available; not_performed means the review is unfinished). ${VISUAL_REVIEW_SCHEMA_DESCRIPTION}`)
   }
   if (review.status === 'passed' && report.render_status !== 'passed') {
     throw new PptError('PPT_QUALITY_FAILED', 'a passed visual review requires a render of the current PPTX')

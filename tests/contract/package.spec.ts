@@ -85,6 +85,40 @@ describe('package contract', () => {
     }
   })
 
+  it('documents in-place element edits, overwrite, review templates, render approval and the 17 motifs', async () => {
+    for (const file of ['README.md', 'README.en.md']) {
+      const source = await readFile(new URL(file, repoRoot), 'utf8')
+      for (const token of [
+        'element_edits', 'overwrite', 'visual-review.template.json', 'nativeRenderApproval',
+        'data-art-on', 'checkerboard', 'hazard-stripe', '17 ',
+        // Task-27 corrections: top-level shapes only, fill has no null form,
+        // overwrite rollback + previous-review archive, and passed conditions.
+        'p:spTree', 'grpSp', 'visual-review.previous.json', 'render_status', 'PPT_UPDATE_ELEMENT_NOT_FOUND',
+      ]) {
+        expect(source, `${file} must document ${token.trim()}`).toContain(token)
+      }
+      // The motif library grew from 15 to 17; a stale count would misstate the tool surface.
+      expect(source, `${file} still carries the old 15-motif count`).not.toMatch(/\b15 (?:类|self-contained SVG)/u)
+      // The tool schema only accepts a string fill; documenting a null form would mislead callers.
+      expect(source, `${file} must not advertise a null fill`).not.toMatch(/`"none"` \/ `null`|with `"none"` \/ `null`/u)
+      // Only implemented data-art attributes belong in the contract docs.
+      expect(source, `${file} must not document unimplemented data-art attributes`).not.toMatch(/data-art-(?:anchor|title-treatment|title)\b/u)
+    }
+    const workflow = await readFile(new URL('docs/agent-workflow.md', repoRoot), 'utf8')
+    for (const token of [
+      'element_edits', 'data-art-on', 'nativeRenderApproval', 'visual-review.template.json', 'PPT_UPDATE_ELEMENT_NOT_FOUND',
+      'p:spTree', 'grpSp', 'visual-review.previous.json', 'render_status', 'commitFilesAtomically',
+    ]) {
+      expect(workflow, `docs/agent-workflow.md must document ${token}`).toContain(token)
+    }
+    expect(workflow, 'docs/agent-workflow.md must not document unimplemented data-art attributes').not.toMatch(/data-art-(?:anchor|title-treatment|title)\b/u)
+    const rules = await readFile(new URL('docs/design-rules.md', repoRoot), 'utf8')
+    for (const token of ['data-art-on', 'ART_SILHOUETTE_REPEATED']) {
+      expect(rules, `docs/design-rules.md must document ${token}`).toContain(token)
+    }
+    expect(rules, 'docs/design-rules.md must not document unimplemented data-art attributes').not.toMatch(/data-art-(?:anchor|title-treatment|title)\b/u)
+  })
+
   it('ships a valid host entry and a headless-only preset bridge', async () => {
     const plugin = JSON.parse(await readFile(new URL('dsh-plugin.json', repoRoot), 'utf8')) as {
       version: string

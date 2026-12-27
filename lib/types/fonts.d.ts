@@ -43,7 +43,19 @@ export declare function fontNameKeys(...names: ReadonlyArray<string | null | und
 export declare function matchFontName(keys: Iterable<string>, name: string): string | undefined;
 /** True when any key in `keys` names `name` directly, by alias, or by weight/style suffix. */
 export declare function fontNameMatches(keys: Iterable<string>, name: string): boolean;
-export declare function discoverRegisteredFonts(extraDirs?: readonly string[], platform?: SupportedFontPlatform): Promise<DiscoveredFont[]>;
+/** Drops every cached discovery result; tests and long-lived hosts call this to isolate scans. */
+export declare function clearFontDiscoveryCache(): void;
+/** Cache counters, used by tests and diagnostics to prove a scan was reused or invalidated. */
+export declare function fontDiscoveryCacheStats(): {
+    hits: number;
+    misses: number;
+    entries: number;
+};
+export interface FontDiscoveryOptions {
+    /** Replaces the platform's system font directories; tests use it to isolate the scan. */
+    systemDirs?: readonly string[];
+}
+export declare function discoverRegisteredFonts(extraDirs?: readonly string[], platform?: SupportedFontPlatform, options?: FontDiscoveryOptions): Promise<DiscoveredFont[]>;
 export declare const FONT_FALLBACKS: Readonly<Record<string, readonly string[]>>;
 /**
  * Adapts the machine-wide font inventory onto the shape the outline resolver

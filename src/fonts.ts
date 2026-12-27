@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { opendir, readFile } from 'node:fs/promises'
+import { opendir, readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import * as fontkit from 'fontkit'
 import { PptError } from './errors.ts'
@@ -164,11 +164,33 @@ export function fontNameMatches(keys: Iterable<string>, name: string): boolean {
   return matchFontName(keys, name) !== undefined
 }
 
-async function fontFiles(roots: readonly string[], maxFiles = 10_000): Promise<string[]> {
+interface FontDirectoryScan {
+  files: string[]
+  /** Directory paths paired with their mtimes, so adding or removing a font invalidates the cache. */
+  signature: string
+}
+
+async function scanFontDirectories(roots: readonly string[], maxFiles = 10_000): Promise<FontDirectoryScan> {
   const files: string[] = []
+  const directories: string[] = []
   const queue = [...new Set(roots)]
+  const visited = new Set<string>()
   while (queue.length > 0 && files.length < maxFiles) {
     const directory = queue.shift()!
+    if (visited.has(directory)) continue
+    visited.add(directory)
+    let info
+    try {
+      info = await stat(directory)
+    } catch {
+      directories.push(`${directory}\tmissing`)
+      continue
+    }
+    if (!info.isDirectory()) {
+      directories.push(`${directory}\tnot-a-directory`)
+      continue
+    }
+    directories.push(`${directory}\t${info.mtimeMs}`)
     let handle
     try {
       handle = await opendir(directory)
@@ -182,19 +204,50 @@ async function fontFiles(roots: readonly string[], maxFiles = 10_000): Promise<s
       if (files.length >= maxFiles) break
     }
   }
-  return files.sort()
+  directories.sort()
+  return { files: files.sort(), signature: directories.join('\n') }
 }
 
 function faces(value: FontFaceLike | FontCollectionLike): FontFaceLike[] {
   return Array.isArray((value as FontCollectionLike).fonts) ? (value as FontCollectionLike).fonts! : [value as FontFaceLike]
 }
 
-export async function discoverRegisteredFonts(
-  extraDirs: readonly string[] = [],
-  platform: SupportedFontPlatform = process.platform as SupportedFontPlatform,
-): Promise<DiscoveredFont[]> {
+interface FontDiscoveryCacheEntry {
+  signature: string
+  fonts: DiscoveredFont[]
+}
+
+/**
+ * Directory mtimes change when a font is added to or removed from a folder, so
+ * the scan signature is cheap to recompute and still notices a font change.
+ * The cache keeps the expensive part — opening every file with fontkit and
+ * hashing the registered faces — off repeated ppt_outline calls.
+ */
+const FONT_DISCOVERY_CACHE = new Map<string, FontDiscoveryCacheEntry>()
+const FONT_DISCOVERY_CACHE_LIMIT = 8
+let fontDiscoveryHits = 0
+let fontDiscoveryMisses = 0
+
+/** Drops every cached discovery result; tests and long-lived hosts call this to isolate scans. */
+export function clearFontDiscoveryCache(): void {
+  FONT_DISCOVERY_CACHE.clear()
+  fontDiscoveryHits = 0
+  fontDiscoveryMisses = 0
+}
+
+/** Cache counters, used by tests and diagnostics to prove a scan was reused or invalidated. */
+export function fontDiscoveryCacheStats(): { hits: number; misses: number; entries: number } {
+  return { hits: fontDiscoveryHits, misses: fontDiscoveryMisses, entries: FONT_DISCOVERY_CACHE.size }
+}
+
+export interface FontDiscoveryOptions {
+  /** Replaces the platform's system font directories; tests use it to isolate the scan. */
+  systemDirs?: readonly string[]
+}
+
+async function readRegisteredFonts(files: readonly string[]): Promise<DiscoveredFont[]> {
   const discovered: DiscoveredFont[] = []
-  for (const file of await fontFiles([...systemFontDirectories(platform), ...extraDirs])) {
+  for (const file of files) {
     let opened: FontFaceLike | FontCollectionLike
     try {
       opened = await fontkit.open(file) as FontFaceLike | FontCollectionLike
@@ -225,6 +278,29 @@ export async function discoverRegisteredFonts(
     }
   }
   return discovered.sort((a, b) => a.name.localeCompare(b.name) || a.weight.localeCompare(b.weight) || a.file.localeCompare(b.file))
+}
+
+export async function discoverRegisteredFonts(
+  extraDirs: readonly string[] = [],
+  platform: SupportedFontPlatform = process.platform as SupportedFontPlatform,
+  options: FontDiscoveryOptions = {},
+): Promise<DiscoveredFont[]> {
+  const roots = [...new Set([...(options.systemDirs ?? systemFontDirectories(platform)), ...extraDirs])]
+  const scan = await scanFontDirectories(roots)
+  const cacheKey = `${platform}\u0000${roots.join('\u0000')}`
+  const cached = FONT_DISCOVERY_CACHE.get(cacheKey)
+  if (cached !== undefined && cached.signature === scan.signature) {
+    fontDiscoveryHits += 1
+    return cached.fonts
+  }
+  fontDiscoveryMisses += 1
+  const fonts = await readRegisteredFonts(scan.files)
+  FONT_DISCOVERY_CACHE.set(cacheKey, { signature: scan.signature, fonts })
+  if (FONT_DISCOVERY_CACHE.size > FONT_DISCOVERY_CACHE_LIMIT) {
+    const oldest = FONT_DISCOVERY_CACHE.keys().next().value
+    if (oldest !== undefined) FONT_DISCOVERY_CACHE.delete(oldest)
+  }
+  return fonts
 }
 
 export const FONT_FALLBACKS: Readonly<Record<string, readonly string[]>> = Object.freeze({

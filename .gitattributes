@@ -1,0 +1,7 @@
+# Keep text files LF in every checkout so builds and sourcemaps are reproducible.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pptx binary
+*.tgz binary

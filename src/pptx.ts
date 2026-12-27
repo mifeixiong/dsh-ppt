@@ -42,6 +42,56 @@ export interface PptxPackageInspection {
   entries: string[]
 }
 
+/**
+ * Hard caps applied while a PPTX archive is decompressed. A hostile or corrupt
+ * package can otherwise advertise huge uncompressed sizes and exhaust memory
+ * before any structural check gets a chance to reject it.
+ */
+export interface PptxUnzipLimits {
+  maxEntryBytes?: number
+  maxTotalBytes?: number
+}
+
+export const PPTX_UNZIP_LIMITS = {
+  maxEntryBytes: 64 * 1024 * 1024,
+  maxTotalBytes: 256 * 1024 * 1024,
+} as const
+
+/**
+ * Decompress a PPTX once under explicit size limits. Quality runs reuse the
+ * returned map across structural, image, and CJK checks instead of unzipping
+ * the same archive several times.
+ */
+export function unzipPptxPackage(data: Uint8Array, limits: PptxUnzipLimits = {}): Record<string, Uint8Array> {
+  const maxEntryBytes = limits.maxEntryBytes ?? PPTX_UNZIP_LIMITS.maxEntryBytes
+  const maxTotalBytes = limits.maxTotalBytes ?? PPTX_UNZIP_LIMITS.maxTotalBytes
+  let total = 0
+  let exceeded: string | undefined
+  let files: Record<string, Uint8Array>
+  try {
+    files = unzipSync(data, {
+      filter: file => {
+        if (file.originalSize > maxEntryBytes) {
+          exceeded = `entry ${file.name} is ${file.originalSize} bytes, above the ${maxEntryBytes} byte entry limit`
+          return false
+        }
+        total += file.originalSize
+        if (total > maxTotalBytes) {
+          exceeded = `uncompressed total exceeds the ${maxTotalBytes} byte limit at ${file.name}`
+          return false
+        }
+        return true
+      },
+    })
+  } catch (error) {
+    throw new PptError('PPT_CREATE_INVALID_PACKAGE', 'PPTX is not a readable ZIP package', { cause: error })
+  }
+  if (exceeded !== undefined) {
+    throw new PptError('PPT_RESOURCE_LIMIT', `PPTX archive exceeds extraction limits: ${exceeded}`)
+  }
+  return files
+}
+
 function color(value: string): { hex: string; transparency: number } | undefined {
   if (value === 'transparent') return undefined
   const match = /rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?))?\s*\)/iu.exec(value)
@@ -195,11 +245,8 @@ function relationshipSource(path: string): string {
   return `${path.slice(0, index)}/${path.slice(index + marker.length, -'.rels'.length)}`
 }
 
-export function inspectPptxPackage(data: Uint8Array, expectedPages: number): PptxPackageInspection {
-  let files: Record<string, Uint8Array>
-  try { files = unzipSync(data) } catch (error) {
-    throw new PptError('PPT_CREATE_INVALID_PACKAGE', 'PPTX is not a readable ZIP package', { cause: error })
-  }
+export function inspectPptxPackage(data: Uint8Array, expectedPages: number, preloaded?: Record<string, Uint8Array>): PptxPackageInspection {
+  const files = preloaded ?? unzipPptxPackage(data)
   const names = Object.keys(files).sort()
   for (const required of ['[Content_Types].xml', '_rels/.rels', 'ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels']) {
     if (files[required] === undefined) throw new PptError('PPT_CREATE_INVALID_PACKAGE', `PPTX entry is missing: ${required}`)

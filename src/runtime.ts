@@ -8,6 +8,9 @@ import { ImageSearchRuntime } from './image-search.ts'
 import { QualityRuntime } from './quality.ts'
 import { PptImageRuntime } from './ppt-image.ts'
 
+/** Whether ppt_image asks the host before launching a native renderer. */
+export type NativeRenderApproval = 'ask' | 'allow'
+
 export interface PptRuntimeOptions {
   context?: Context
   workspaceRoot?: string
@@ -15,6 +18,8 @@ export interface PptRuntimeOptions {
   pythonExecutable?: string
   browserExecutable?: string
   fontDirs?: readonly string[]
+  /** Host approval policy for native Keynote/PowerPoint automation; defaults to 'ask'. */
+  nativeRenderApproval?: NativeRenderApproval
 }
 
 /**
@@ -62,7 +67,11 @@ class DefaultPptRuntime implements PptRuntime {
   readonly quality: QualityRuntime
 
   constructor(options: PptRuntimeOptions) {
-    this.options = Object.freeze({ ...options, fontDirs: Object.freeze([...(options.fontDirs ?? [])]) })
+    this.options = Object.freeze({
+      ...options,
+      nativeRenderApproval: options.nativeRenderApproval ?? 'ask',
+      fontDirs: Object.freeze([...(options.fontDirs ?? [])]),
+    })
     this.browser = new BrowserRuntime(this.resources, options.browserExecutable, options.outputRoot)
     this.python = new PythonRuntime(options.context?.get('subprocess'), options.context?.get('sandbox'), this.resources, options.pythonExecutable)
     this.pptImage = new PptImageRuntime(options.context?.get('subprocess'), options.context?.get('sandbox'), this.resources, {}, options.fontDirs)

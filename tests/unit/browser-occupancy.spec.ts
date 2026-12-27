@@ -55,4 +55,42 @@ describe('slide occupancy silhouette', () => {
     // Identical layouts must still be reported as repeated through the same 0.88 rule.
     expect(intersectionOverUnion(page1, page3)).toBeGreaterThan(0.88)
   })
+
+  it('ignores ghost decorations below 0.2 opacity', () => {
+    const block: SlideLeafBox = { left: 80, top: 160, right: 600, bottom: 560 }
+    expect(occupancySilhouette([{ ...block, opacity: 0.1 }], SLIDE)).toEqual(EMPTY)
+    expect(occupancySilhouette([{ ...block, opacity: 0.19 }], SLIDE)).toEqual(EMPTY)
+    // The documented ghost threshold itself still counts as layout.
+    expect(litRegions(occupancySilhouette([{ ...block, opacity: 0.2 }], SLIDE))).toBeGreaterThan(0)
+  })
+
+  it('ignores frame layers', () => {
+    const frame: SlideLeafBox = { left: 80, top: 80, right: 1200, bottom: 640, role: 'frame' }
+    expect(occupancySilhouette([frame], SLIDE)).toEqual(EMPTY)
+  })
+
+  it('ignores full-page grids, patterns and motifs that are not exactly full-bleed', () => {
+    const grid: SlideLeafBox = { left: 8, top: 8, right: 1272, bottom: 712, backgroundImage: true }
+    const motif: SlideLeafBox = { left: 0, top: 0, right: 1264, bottom: 704, kind: 'svg' }
+    expect(occupancySilhouette([grid], SLIDE)).toEqual(EMPTY)
+    expect(occupancySilhouette([motif], SLIDE)).toEqual(EMPTY)
+    // A pattern confined to a corner is content, not page furniture.
+    const corner: SlideLeafBox = { left: 80, top: 80, right: 560, bottom: 360, backgroundImage: true, kind: 'svg' }
+    expect(litRegions(occupancySilhouette([corner], SLIDE))).toBe(4)
+  })
+
+  it('keeps the content silhouette when a page grid, frame and ghost share the slide', () => {
+    const grid: SlideLeafBox = { left: 8, top: 8, right: 1272, bottom: 712, backgroundImage: true }
+    const frame: SlideLeafBox = { left: 80, top: 80, right: 1200, bottom: 640, role: 'frame' }
+    const ghost: SlideLeafBox = { left: 800, top: 400, right: 1120, bottom: 620, opacity: 0.1 }
+    const left: SlideLeafBox = { left: 80, top: 160, right: 600, bottom: 560 }
+    const right: SlideLeafBox = { left: 680, top: 160, right: 1200, bottom: 560 }
+    expect(occupancySilhouette([grid, frame, ghost, left], SLIDE)).toEqual(occupancySilhouette([left], SLIDE))
+    expect(occupancySilhouette([grid, frame, ghost, right], SLIDE)).toEqual(occupancySilhouette([right], SLIDE))
+    // The grid must not turn two distinct layouts into the same full-page silhouette.
+    expect(intersectionOverUnion(
+      occupancySilhouette([grid, left], SLIDE),
+      occupancySilhouette([grid, right], SLIDE),
+    )).toBeLessThanOrEqual(0.88)
+  })
 })

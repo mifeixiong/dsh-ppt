@@ -54,16 +54,47 @@ function decodeBarcode(svg: string, canvasWidth: number): DecodedBarcode {
 }
 
 describe('generative motif library', () => {
-  it('ships the fifteen requested pattern families with unique ids', () => {
-    expect(MOTIFS).toHaveLength(15)
+  it('ships the seventeen requested pattern families with unique ids', () => {
+    expect(MOTIFS).toHaveLength(17)
     expect(new Set(MOTIF_IDS).size).toBe(MOTIF_IDS.length)
     for (const id of [
       'concentric-circles', 'halftone-dots', 'hud-lines', 'tick-circle', 'barcode', 'wave-texture',
       'repeat-lines', 'dot-matrix', 'polygon-mesh', 'contour-lines', 'common-shapes', 'nested-polygons',
-      'wireframe-globe', 'square-grid', 'radial-rays',
+      'wireframe-globe', 'square-grid', 'radial-rays', 'checkerboard', 'hazard-stripe',
     ]) {
       expect(MOTIF_IDS).toContain(id)
     }
+  })
+
+  it('draws checkerboard as an alternating 40px grid with a deterministic accent cell', () => {
+    const svg = renderMotif('checkerboard', { ink: '#111827', accent: '#0B57D0' })
+    const rects = [...svg.matchAll(/<rect x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)" fill="(#[0-9A-F]{6})"/gu)]
+      .map(match => ({ x: Number(match[1]), y: Number(match[2]), width: Number(match[3]), height: Number(match[4]), fill: match[5] }))
+    // 16 x 9 cells, half of them filled, every cell on the same 40px module.
+    expect(rects).toHaveLength(72)
+    expect(rects.every(rect => rect.width === 40 && rect.height === 40 && rect.x % 40 === 0 && rect.y % 40 === 0)).toBe(true)
+    for (const rect of rects) expect(((rect.x + rect.y) / 40) % 2).toBe(0)
+    expect(new Set(rects.map(rect => `${rect.x},${rect.y}`)).size).toBe(72)
+    const accentCells = rects.filter(rect => rect.fill === '#0B57D0')
+    expect(accentCells.length).toBeGreaterThan(0)
+    expect(accentCells.length).toBeLessThan(rects.length / 2)
+  })
+
+  it('draws hazard-stripe as 45-degree warning stripes with a sparse accent stripe', () => {
+    const svg = renderMotif('hazard-stripe', { ink: '#111827', accent: '#0B57D0' })
+    const lines = [...svg.matchAll(/<line x1="(-?\d+)" y1="(\d+)" x2="(-?\d+)" y2="(\d+)" stroke="(#[0-9A-F]{6})" stroke-width="(\d+)"/gu)]
+      .map(match => ({ x1: Number(match[1]), y1: Number(match[2]), x2: Number(match[3]), y2: Number(match[4]), stroke: match[5], width: Number(match[6]) }))
+    expect(lines.length).toBeGreaterThan(10)
+    for (const line of lines) {
+      // Every stripe runs at 45 degrees over the full canvas height.
+      expect(Math.abs(line.x2 - line.x1)).toBe(Math.abs(line.y2 - line.y1))
+      expect(line.width).toBe(28)
+    }
+    const accentLines = lines.filter(line => line.stroke === '#0B57D0')
+    expect(accentLines.length).toBeGreaterThan(0)
+    expect(accentLines.length).toBeLessThan(lines.length / 2)
+    // Deterministic: the same palette renders the same bytes.
+    expect(renderMotif('hazard-stripe', { ink: '#111827', accent: '#0B57D0' })).toBe(svg)
   })
 
   it('renders deterministic, whitelist-safe SVG in the supplied palette', () => {
